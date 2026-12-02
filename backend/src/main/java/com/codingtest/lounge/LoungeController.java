@@ -65,9 +65,10 @@ class LoungeController {
 		broadcast("joined", avatar);
 	}
 
+	// 바로 방송하지 않는다. LoungeMoveBroadcaster 가 주기마다 움직인 아바타를 한 메시지로 묶어 보낸다
 	@MessageMapping("/lounge/move")
 	void move(MoveRequest request, LoungeIdentity identity) {
-		registry.move(identity.avatarId(), request).ifPresent(avatar -> broadcast("moved", avatar));
+		registry.move(identity.avatarId(), request);
 	}
 
 	@MessageMapping("/lounge/sit")

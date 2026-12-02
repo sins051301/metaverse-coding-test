@@ -37,6 +37,17 @@ final class LoungeMessages {
 	}
 
 	/**
+	 * 이동 묶음에 실리는 한 아바타의 위치. 닉네임·털색처럼 걷는 동안 바뀌지 않는 값은 싣지 않는다.
+	 */
+	record AvatarPosition(String id, int x, int y, String direction, boolean moving) {
+
+		static AvatarPosition of(AvatarState avatar) {
+			return new AvatarPosition(avatar.id(), avatar.x(), avatar.y(), avatar.direction(), avatar.moving());
+		}
+
+	}
+
+	/**
 	 * 누군가 제출에서 AC 를 받은 기록. 라운지 오른쪽 "방금 푼 고양이" 목록과 벽 전광판에 쓴다.
 	 */
 	record RecentSolve(String nickname, String problemTitle, Instant solvedAt) {
@@ -77,9 +88,20 @@ final class LoungeMessages {
 	/**
 	 * /topic/lounge 로 모두에게 방송한다.
 	 *
-	 * @param type joined, moved, sat, stood, left, activity
+	 * @param type joined, sat, stood, left, activity
 	 */
 	record LoungeEvent(String type, AvatarState avatar) {
+	}
+
+	/**
+	 * /topic/lounge 로 모두에게 방송한다. 한 주기(LoungeMoveBroadcaster) 동안 움직인 아바타들의 마지막 위치.
+	 */
+	record MovesEvent(String type, List<AvatarPosition> moves) {
+
+		MovesEvent(List<AvatarPosition> moves) {
+			this("moves", moves);
+		}
+
 	}
 
 	/**

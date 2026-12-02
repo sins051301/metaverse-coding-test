@@ -100,6 +100,10 @@ function onEvent(message: IMessage) {
     )
     return
   }
+  if (event.type === 'moves') {
+    rosterStore.applyMoves(event.moves)
+    return
+  }
   if (event.type === 'left') {
     rosterStore.remove(event.avatar.id)
     return
