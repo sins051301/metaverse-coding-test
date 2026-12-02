@@ -1,6 +1,6 @@
 # 부하 테스트 (k6)
 
-`docs/tuning.md`의 임시값(`judge.concurrency`, `judge.queue-capacity`, `judge.per-user-unfinished-limit`)을 실제 측정으로 다시 정하기 위한 도구다. CI에는 넣지 않고 직접 돌린다.
+`docs/tuning.md`의 임시값(`judge.concurrency`, `judge.queue-capacity`, `judge.per-user-unfinished-limit`)을 실제 측정으로 다시 정하기 위한 도구다. 라운지 동시 접속은 아래 "라운지 (`lounge.js`)". CI에는 넣지 않고 직접 돌린다.
 
 ## 무엇을 재는가
 
@@ -122,3 +122,51 @@ bash load-test/judge-bench.sh coding-test/judge-java 5 4    # 4건 동시 (운�
 | 2026-11-24 | 운영 (같음) | VU 60, 1분 증가 + 3분 유지, Java | 54.8초 (p50 52.7초) | 132ms | 71% (거절된 VU가 2초마다 다시 시도해서 부풀려진 값) | 대기 최대 48 + 채점 중 4 = 52 (check-then-act 로 상한 50을 2건 넘음), 처리량 0.94건/초로 VU 30과 같음, 호스트 `vmstat` 유지 구간 idle 5%·실행 대기 6~11, 메모리 여유 21GB |
 | 2026-11-24 | 운영 (같음, Grafana Cloud 전송 중) | VU 1000, 2분 증가 + 3분 유지, Java, `REJECTED_WAIT_SECONDS=20` | 59.2초 (p50 55.9초, max 62초) | 85ms | 97% (시도 12,733번 중 12,388번) | 대기 최대 50 + 채점 중 4 = 54, 처리량 0.89건/초, 채점 1건 평균 4.49초, CPU 95%(백엔드 JVM 7.5%), 초당 요청 약 96건(거절 POST 47건)에도 DB 커넥션 사용 최대 4/10·대기 0, 힙 최대 163MB |
 | 2026-11-25 | 운영 (같음, **래퍼 미리 컴파일 + AOT 캐시 적용**, PR #6) | VU 60, 1분 증가 + 3분 유지, Java | 31.9초 (p50 29.7초, max 33.0초) | 111ms | 55% (시도 1,024번 중 559번, 2초 재시도로 부풀려진 값) | **처리량 1.65건/초 (어제 0.94 → +75%)**, 채점 1건 평균 2.43초·p95 2.78초 (어제 VU 30 기준 4.25초·5.5초), 대기 최대 47 + 채점 중 4, 자리 대기 평균 27.5초, CPU 91%(백엔드 JVM 7.9%), 465건 모두 AC |
+
+## 라운지 (`lounge.js`)
+
+라운지에 게스트 N명을 넣고 걷게 해서, 이동이 몇 명까지 밀리지 않고 전달되는지 잰다. 로그인이 필요 없다(게스트). 해석과 방 정원 판단은 README 10장 "6단계".
+
+VU 한 명 = 브라우저 하나다. VU는 다음을 한다.
+
+1. `/ws`에 WebSocket을 열고 STOMP `CONNECT` → `/topic/lounge`·`/user/queue/lounge` 구독 → `/app/lounge/join`
+2. `snapshot`으로 내 아바타 id 를 받으면, 걷는 VU는 100ms마다 `/app/lounge/move`(브라우저와 같은 간격)
+3. 유지 구간이 끝나면 연결을 닫는다
+
+입장은 `RAMP_SECONDS` 동안 고르게 나눠 들어오고, 모두 들어온 뒤 5초부터 `HOLD_SECONDS` 동안만 집계한다.
+
+| 지표 | 뜻 | 기준 |
+|---|---|---|
+| `lounge_move_echo` | 내가 보낸 위치가 실린 방송을 내가 받기까지. 서버는 보낸 사람에게도 같은 방송을 보내므로 남의 화면에 도착하는 시간과 같은 줄에 선다 | p95 < 200ms |
+| `lounge_received_messages`, `lounge_received_bytes` | 집계 구간에 받은 메시지 수·바이트. 인원 × 30초로 나누면 인당 초당 값 | 묶어 보내기 이후 인당 초당 10개 안팎이어야 한다. 적으면 서버가 밀리는 중 |
+| `lounge_unexpected_closes` | 끝나기 전에 끊긴 연결 (보내기 버퍼 한도 초과 등) | 0 |
+| `lounge_join_failures`, `lounge_join_time` | `snapshot`을 받지 못한 연결, 연결부터 `snapshot`까지 | 0 |
+| `lounge_lost_echoes` | 보낸 뒤 2초가 지나도 그 위치나 그 뒤 위치가 돌아오지 않은 이동 | 0 |
+| `server_process_cpu_percent`, `server_system_cpu_percent` | `METRICS_URL`을 줄 때만. 백엔드 JVM과 머신 전체 CPU(2초마다) | 머신 전체가 90%를 넘으면 k6와 서버가 CPU를 다투는 중이라 도착 시간을 믿지 않는다 |
+
+```bash
+# 로컬 (백엔드 bootRun 중)
+k6 run -e USERS=100 -e MOVING_RATIO=1 -e METRICS_URL=http://localhost:8080/actuator/prometheus load-test/lounge.js
+# 운영 (k6는 다른 머신에서. /actuator 는 밖에서 닿지 않으므로 CPU는 Grafana 에서 본다)
+k6 run -e WS_URL=wss://pixelmogako.store/ws -e ORIGIN=https://pixelmogako.store -e USERS=50 load-test/lounge.js
+```
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `WS_URL` | `ws://localhost:8080/ws` | WebSocket 주소 |
+| `ORIGIN` | `http://localhost:3000` | 서버가 허용한 프론트 주소(`app.frontend-url`). 다르면 연결이 거절된다 |
+| `USERS` | 50 | 동시 접속 수 |
+| `MOVING_RATIO` | 1 | 걷는 사람 비율. 1이면 전원이 쉬지 않고 걷는 최악의 경우, 0.3이면 대부분 앉아 있는 모각코에 가깝다 |
+| `RAMP_SECONDS`, `HOLD_SECONDS` | 15, 60 | 입장 시간, 집계 시간 |
+| `METRICS_URL` | 없음 | 백엔드 `/actuator/prometheus`. 주면 CPU를 같이 기록한다 |
+
+k6도 메시지를 받을 때마다 일을 한다. 인원이 많으면 k6가 CPU를 많이 써서(로컬 300명에서 머신의 68%) 서버가 아니라 k6가 느려진다. 서버 한계를 잴 때는 k6를 서버와 다른 머신에서 돌린다.
+
+### 측정 기록
+
+| 날짜 | 환경 | 조건 | 도착 p50 / p95 | 인당 받은 메시지 | 서버 CPU | 비고 |
+|---|---|---|---|---|---|---|
+| 2026-12-01 | 노트북 16코어, bootRun + k6 같은 머신 | 묶기 전, 전원 걷기, 50명 / 100명 | 2 / 5ms · 37 / 191ms | 487/초 · 630/초(기대 1,000) | 17.1% · 42.7% | 100명은 메시지가 밀림. 첫 측정은 p95 24초 |
+| 2026-12-01 | 같음 | 묶은 뒤(100ms), 전원 걷기, 50명 / 100명 / 200명 | 53 / 94ms · 52 / 97ms · 61 / 132ms | 10.2 · 10.2 · 10.5/초 | 2.4% · 4.4% · 8.2% | 150명 이상 p95 흔들림은 k6 CPU 때문. 전체 표는 README 10장 "6단계" |
+| 2026-12-02 | 노트북 16코어, `java -jar` + k6 같은 머신 (전·후를 같은 날 번갈아, 인원마다 2회 평균) | 묶기 전, 전원 걷기, 50명 / 100명 / 200명 | 2 / 8ms · 32 / 182ms · 314 / 2,112ms | 478 · 646 · 306/초 | 14.2% · 35.3% · 34.7% | 100명부터 밀림, 200명 무너짐 |
+| 2026-12-02 | 같음 | 묶은 뒤(100ms), 전원 걷기, 50명 / 100명 / 200명 | 52 / 108ms · 50 / 99ms · 60 / 135ms | 10 · 10 · 10/초 | 1.7% · 2.9% · 5.0% | 100명 첫 회(p95 594ms, 받은 바이트 절반)는 k6 멈춤으로 보고 2회 더 측정. README 10장 "6단계" 재측정 |
