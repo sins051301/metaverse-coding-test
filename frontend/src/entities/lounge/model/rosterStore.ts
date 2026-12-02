@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type {
+  AvatarPosition,
   AvatarState,
   ChatMessage,
   RecentSolve,
@@ -97,6 +98,16 @@ export const rosterStore = {
   put(avatar: AvatarState) {
     const avatars = new Map(state.avatars)
     avatars.set(avatar.id, avatar)
+    update({ avatars })
+  },
+  applyMoves(moves: AvatarPosition[]) {
+    const avatars = new Map(state.avatars)
+    for (const move of moves) {
+      const avatar = avatars.get(move.id)
+      if (avatar !== undefined && avatar.deskId === null) {
+        avatars.set(move.id, { ...avatar, ...move })
+      }
+    }
     update({ avatars })
   },
   remove(avatarId: string) {

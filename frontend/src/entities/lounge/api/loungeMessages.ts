@@ -17,6 +17,11 @@ export type AvatarState = {
   activity: Activity
 }
 
+export type AvatarPosition = Pick<
+  AvatarState,
+  'id' | 'x' | 'y' | 'direction' | 'moving'
+>
+
 export type RecentSolve = {
   nickname: string
   problemTitle: string
@@ -49,9 +54,10 @@ export type MoveRequest = {
 
 export type LoungeEvent =
   | {
-      type: 'joined' | 'moved' | 'sat' | 'stood' | 'left' | 'activity'
+      type: 'joined' | 'sat' | 'stood' | 'left' | 'activity'
       avatar: AvatarState
     }
+  | { type: 'moves'; moves: AvatarPosition[] }
   | {
       type: 'solved'
       avatarIds: string[]
