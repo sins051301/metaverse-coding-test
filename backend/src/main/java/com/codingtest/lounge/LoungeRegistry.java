@@ -1,5 +1,6 @@
 package com.codingtest.lounge;
 
+import com.codingtest.lounge.LoungeMessages.AvatarPosition;
 import com.codingtest.lounge.LoungeMessages.AvatarState;
 import com.codingtest.lounge.LoungeMessages.ChatMessage;
 import com.codingtest.lounge.LoungeMessages.JoinRequest;
@@ -10,7 +11,9 @@ import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -54,6 +57,8 @@ class LoungeRegistry {
 	// 한 사람에 고양이 한 마리: 사람 키(회원은 user:{id}, 게스트는 browser:{browserKey}) → 지금 그 사람의 아바타
 	private final Map<String, String> avatarOfOwner = new ConcurrentHashMap<>();
 	private final Map<String, String> ownerOfAvatar = new ConcurrentHashMap<>();
+	// 지난 방송 뒤에 움직인 아바타. LoungeMoveBroadcaster 가 주기마다 비우면서 지금 위치를 한 메시지로 묶어 보낸다
+	private final Set<String> movedAvatarIds = ConcurrentHashMap.newKeySet();
 
 	/**
 	 * @param avatar   새로 들어온 아바타
@@ -108,11 +113,30 @@ class LoungeRegistry {
 	}
 
 	// 앉아 있는 고양이는 움직이지 않는다. 늦게 도착한 이동 메시지가 앉은 고양이를 옮기지 않게 무시한다
-	Optional<AvatarState> move(String avatarId, MoveRequest request) {
-		return Optional.ofNullable(avatars.computeIfPresent(avatarId, (id, avatar) -> avatar.deskId() != null
+	void move(String avatarId, MoveRequest request) {
+		AvatarState moved = avatars.computeIfPresent(avatarId, (id, avatar) -> avatar.deskId() != null
 				? avatar
 				: avatar.movedTo(LoungeMap.clampX(request.x()), LoungeMap.clampY(request.y()),
-						direction(request.direction()), request.moving())));
+						direction(request.direction()), request.moving()));
+		if (moved != null && moved.deskId() == null) {
+			movedAvatarIds.add(avatarId);
+		}
+	}
+
+	/**
+	 * 지난 호출 뒤에 움직인 아바타의 지금 위치. 한 주기 안에 여러 번 움직였으면 마지막 위치 하나만 나간다.
+	 * 그사이 나갔거나 앉은 아바타는 뺀다 (나감·앉음은 따로 바로 방송된다).
+	 */
+	List<AvatarPosition> takeMoves() {
+		List<AvatarPosition> moves = new ArrayList<>();
+		for (Iterator<String> iterator = movedAvatarIds.iterator(); iterator.hasNext(); ) {
+			AvatarState avatar = avatars.get(iterator.next());
+			iterator.remove();
+			if (avatar != null && avatar.deskId() == null) {
+				moves.add(AvatarPosition.of(avatar));
+			}
+		}
+		return moves;
 	}
 
 	/**
@@ -224,6 +248,7 @@ class LoungeRegistry {
 		}
 		avatarUsers.remove(avatarId);
 		lastChatAt.remove(avatarId);
+		movedAvatarIds.remove(avatarId);
 		AvatarState removed = avatars.remove(avatarId);
 		if (removed != null && removed.deskId() != null) {
 			deskOwners.remove(removed.deskId(), avatarId);

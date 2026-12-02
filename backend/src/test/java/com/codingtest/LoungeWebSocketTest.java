@@ -86,9 +86,27 @@ class LoungeWebSocketTest {
 		assertThat(second.lastSnapshotIds()).contains(firstId, secondId);
 
 		second.send("/app/lounge/move", Map.of("x", 210, "y", 152, "direction", "right", "moving", true));
-		JsonNode moved = first.awaitEvent("moved", secondId);
-		assertThat(moved.path("avatar").path("x").asInt()).isEqualTo(210);
-		assertThat(moved.path("avatar").path("direction").asString()).isEqualTo("right");
+		JsonNode moved = first.awaitMove(secondId);
+		assertThat(moved.path("x").asInt()).isEqualTo(210);
+		assertThat(moved.path("direction").asString()).isEqualTo("right");
+	}
+
+	@Test
+	@DisplayName("한 주기 안에 여러 번 움직이면 마지막 위치 하나만 묶음에 실린다")
+	void movesWithinOneIntervalAreCoalesced() throws Exception {
+		LoungeClient first = connect(null);
+		first.join(100, 120, null);
+		LoungeClient second = connect(null);
+		String secondId = second.join(200, 150, null);
+		first.awaitEvent("joined", secondId);
+
+		for (int x = 201; x <= 205; x++) {
+			second.send("/app/lounge/move", Map.of("x", x, "y", 150, "direction", "right", "moving", x < 205));
+		}
+		List<JsonNode> moves = first.awaitMovesUntil(secondId, move -> move.path("x").asInt() == 205);
+
+		assertThat(moves.getLast().path("moving").asBoolean()).isFalse();
+		assertThat(moves).hasSizeLessThan(5);
 	}
 
 	@Test
@@ -630,6 +648,36 @@ class LoungeWebSocketTest {
 		JsonNode awaitEvent(String type, String avatarId) throws InterruptedException {
 			return awaitMatching(events, message -> type.equals(message.path("type").asString())
 					&& avatarId.equals(message.path("avatar").path("id").asString()), type + " " + avatarId);
+		}
+
+		JsonNode awaitMove(String avatarId) throws InterruptedException {
+			return awaitMovesUntil(avatarId, move -> true).getLast();
+		}
+
+		// 이 아바타의 위치가 실린 묶음을 조건에 맞는 위치가 올 때까지 모은다 (마지막이 조건에 맞는 위치)
+		List<JsonNode> awaitMovesUntil(String avatarId, Predicate<JsonNode> condition) throws InterruptedException {
+			List<JsonNode> moves = new ArrayList<>();
+			awaitMatching(events, message -> {
+				JsonNode move = moveOf(message, avatarId);
+				if (move == null) {
+					return false;
+				}
+				moves.add(move);
+				return condition.test(move);
+			}, "moves " + avatarId);
+			return moves;
+		}
+
+		private static JsonNode moveOf(JsonNode message, String avatarId) {
+			if (!"moves".equals(message.path("type").asString())) {
+				return null;
+			}
+			for (JsonNode move : message.path("moves")) {
+				if (avatarId.equals(move.path("id").asString())) {
+					return move;
+				}
+			}
+			return null;
 		}
 
 		JsonNode awaitEventOfType(String type) throws InterruptedException {
