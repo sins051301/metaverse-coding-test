@@ -5,6 +5,7 @@ import com.codingtest.judge.Verdict;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
 import java.time.Instant;
@@ -17,9 +18,21 @@ public interface SubmissionRepository extends JpaRepository<Submission, Long> {
 	// 본인 제출만 찾는다. 남의 제출 번호로 조회하면 비어 있어서 404 가 된다.
 	Optional<Submission> findByIdAndUserId(long id, long userId);
 
-	// 서버 재시작 복구용. status 인덱스(ix_submissions_status)로 찾는다.
-	@Query("select submission.id from Submission submission where submission.status in :statuses order by submission.id")
-	List<Long> findIdsByStatusIn(Collection<JudgeStatus> statuses);
+	// 채점 시작 선점. PENDING 일 때만 JUDGING 으로 바꾼다. 같은 건을 두 작업자가 집어도(블루그린 전환 중 두 서버, 복구가 다시 넘긴 건) 1 을 받는 쪽은 하나다
+	@Modifying
+	@Query("update Submission submission set submission.status = com.codingtest.judge.JudgeStatus.JUDGING, submission.judgingStartedAt = :now "
+			+ "where submission.id = :id and submission.status = com.codingtest.judge.JudgeStatus.PENDING")
+	int claim(long id, Instant now);
+
+	// 맡은 지 오래된 JUDGING 을 PENDING 으로 되돌린다 (채점하던 서버가 죽은 것). V7 이전 서버가 맡은 건 judgingStartedAt 이 없어 접수 시각으로 본다
+	@Modifying
+	@Query("update Submission submission set submission.status = com.codingtest.judge.JudgeStatus.PENDING, submission.judgingStartedAt = null "
+			+ "where submission.status = com.codingtest.judge.JudgeStatus.JUDGING and coalesce(submission.judgingStartedAt, submission.createdAt) < :before")
+	int releaseJudgingStartedBefore(Instant before);
+
+	// 복구용. status 인덱스로 찾는다.
+	@Query("select submission.id from Submission submission where submission.status = com.codingtest.judge.JudgeStatus.PENDING and submission.createdAt < :before order by submission.id")
+	List<Long> findPendingIdsCreatedBefore(Instant before);
 
 	// 라운지 칠판의 "오늘 N명이 풀었어요". 서버가 켜진 뒤 하루에 한 번만 부르고, 그다음은 AC 알림으로 센다 (TodaySolvers)
 	@Query("select distinct submission.userId from Submission submission where submission.verdict = :verdict and submission.judgedAt >= :since")

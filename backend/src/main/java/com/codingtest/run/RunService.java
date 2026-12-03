@@ -58,9 +58,11 @@ public class RunService {
 		return RunResponse.of(run, tests);
 	}
 
-	@Transactional(readOnly = true)
-	public List<Long> findUnfinishedIds() {
-		return runRepository.findIdsByStatusIn(List.of(JudgeStatus.PENDING, JudgeStatus.JUDGING));
+	// 복구(JudgeRecovery)용. 맡은 지 judgingStartedBefore 보다 오래된 JUDGING 을 PENDING 으로 되돌린 뒤, createdBefore 전에 접수된 PENDING 을 찾는다
+	@Transactional
+	public List<Long> takeOverUnfinished(Instant judgingStartedBefore, Instant createdBefore) {
+		runRepository.releaseJudgingStartedBefore(judgingStartedBefore);
+		return runRepository.findPendingIdsCreatedBefore(createdBefore);
 	}
 
 }

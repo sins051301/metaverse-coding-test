@@ -55,6 +55,9 @@ public class Run {
 
 	private Instant createdAt;
 
+	// 채점을 맡은 시각. 선점(claim 쿼리)할 때 DB 에서 바로 채운다
+	private Instant judgingStartedAt;
+
 	private Instant judgedAt;
 
 	Run(long userId, long problemId, Language language, String sourceCode, Instant createdAt) {
@@ -64,10 +67,6 @@ public class Run {
 		this.sourceCode = sourceCode;
 		this.status = JudgeStatus.PENDING;
 		this.createdAt = createdAt;
-	}
-
-	void startJudging() {
-		this.status = JudgeStatus.JUDGING;
 	}
 
 	void complete(JudgeResult result, Instant judgedAt) {

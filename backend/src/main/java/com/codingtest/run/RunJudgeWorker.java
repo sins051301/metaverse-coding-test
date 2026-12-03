@@ -5,6 +5,7 @@ import com.codingtest.judge.JudgeExecutorConfiguration;
 import com.codingtest.judge.JudgeMode;
 import com.codingtest.judge.JudgeResult;
 import com.codingtest.judge.JudgeSlots;
+import com.codingtest.judge.JudgeStatus;
 import com.codingtest.problem.Problem;
 import com.codingtest.problem.ProblemService;
 import io.micrometer.core.instrument.Counter;
@@ -58,16 +59,17 @@ public class RunJudgeWorker {
 			judgeSlots.runInSlot(() -> judge(event.runId()));
 		} catch (InterruptedException exception) {
 			Thread.currentThread().interrupt();
-			log.warn("실행 {} 채점 대기 중 중단됨 (다음 서버 시작 때 다시 채점)", event.runId());
+			log.warn("실행 {} 채점 대기 중 중단됨 (JudgeRecovery 가 다시 채점)", event.runId());
 		}
 	}
 
 	private void judge(long runId) {
-		Run run = transactionTemplate.execute(status -> {
-			Run found = runRepository.findById(runId).orElseThrow();
-			found.startJudging();
-			return found;
-		});
+		Run run = transactionTemplate.execute(status ->
+				runRepository.claim(runId, Instant.now()) == 1 ? runRepository.findById(runId).orElseThrow() : null);
+		if (run == null) {
+			log.info("실행 {} 는 다른 작업자가 이미 맡음", runId);
+			return;
+		}
 
 		try {
 			Problem problem = problemService.getProblem(run.getProblemId());
@@ -75,7 +77,11 @@ public class RunJudgeWorker {
 					run.getLanguage(), run.getSourceCode(), JudgeMode.RUN);
 
 			transactionTemplate.executeWithoutResult(status -> {
-				runRepository.findById(runId).orElseThrow().complete(result, Instant.now());
+				Run judged = runRepository.findById(runId).orElseThrow();
+				if (judged.getStatus() != JudgeStatus.JUDGING) {
+					return;
+				}
+				judged.complete(result, Instant.now());
 				runTestResultRepository.saveAll(result.tests().stream()
 						.map(test -> RunTestResult.of(runId, test))
 						.toList());
@@ -83,8 +89,12 @@ public class RunJudgeWorker {
 		} catch (RuntimeException exception) {
 			log.error("실행 {} 채점 실패", runId, exception);
 			failures.increment();
-			transactionTemplate.executeWithoutResult(status ->
-					runRepository.findById(runId).orElseThrow().fail());
+			transactionTemplate.executeWithoutResult(status -> {
+				Run failed = runRepository.findById(runId).orElseThrow();
+				if (failed.getStatus() == JudgeStatus.JUDGING) {
+					failed.fail();
+				}
+			});
 		}
 	}
 

@@ -5,6 +5,7 @@ import com.codingtest.judge.JudgeExecutorConfiguration;
 import com.codingtest.judge.JudgeMode;
 import com.codingtest.judge.JudgeResult;
 import com.codingtest.judge.JudgeSlots;
+import com.codingtest.judge.JudgeStatus;
 import com.codingtest.judge.Verdict;
 import com.codingtest.problem.Problem;
 import com.codingtest.problem.ProblemService;
@@ -78,19 +79,20 @@ public class SubmissionJudgeWorker {
 		try {
 			judgeSlots.runInSlot(() -> judge(event.submissionId()));
 		} catch (InterruptedException exception) {
-			// 자리를 기다리다 서버가 꺼지는 경우. DB 에는 PENDING 으로 남아 있어 다음 시작 때 JudgeRecovery 가 다시 채점한다.
+			// 자리를 기다리다 서버가 꺼지는 경우. DB 에는 PENDING 으로 남아 있어 JudgeRecovery 가 다시 채점한다.
 			Thread.currentThread().interrupt();
-			log.warn("제출 {} 채점 대기 중 중단됨 (다음 서버 시작 때 다시 채점)", event.submissionId());
+			log.warn("제출 {} 채점 대기 중 중단됨 (JudgeRecovery 가 다시 채점)", event.submissionId());
 		}
 	}
 
 	private void judge(long submissionId) {
-		// 트랜잭션 1: JUDGING 으로 표시. 엔티티 값을 바꾸면 커밋할 때 JPA 가 UPDATE 를 만들어 준다 (변경 감지, dirty checking).
-		Submission submission = transactionTemplate.execute(status -> {
-			Submission found = submissionRepository.findById(submissionId).orElseThrow();
-			found.startJudging();
-			return found;
-		});
+		// 트랜잭션 1: PENDING 일 때만 JUDGING 으로 바꿔 이 채점을 맡는다. 다른 작업자가 먼저 맡았으면 0 이라 그냥 끝낸다
+		Submission submission = transactionTemplate.execute(status ->
+				submissionRepository.claim(submissionId, Instant.now()) == 1 ? submissionRepository.findById(submissionId).orElseThrow() : null);
+		if (submission == null) {
+			log.info("제출 {} 는 다른 작업자가 이미 맡음", submissionId);
+			return;
+		}
 
 		JudgeResult result;
 		try {
@@ -102,6 +104,9 @@ public class SubmissionJudgeWorker {
 			// 트랜잭션 2: 결과 저장, DONE 표시, AC 면 푼 문제 기록을 한 번에. 중간에 실패하면 셋 다 취소된다.
 			transactionTemplate.executeWithoutResult(status -> {
 				Submission judged = submissionRepository.findById(submissionId).orElseThrow();
+				if (judged.getStatus() != JudgeStatus.JUDGING) {
+					return;
+				}
 				Instant now = Instant.now();
 				judged.complete(result, now);
 				submissionTestResultRepository.saveAll(result.tests().stream()
@@ -115,8 +120,12 @@ public class SubmissionJudgeWorker {
 			// 오답·컴파일 에러는 예외가 아니라 정상 결과(DONE)다. 여기 오는 건 Docker 가 응답하지 않는 등 시스템 문제다.
 			log.error("제출 {} 채점 실패", submissionId, exception);
 			failures.increment();
-			transactionTemplate.executeWithoutResult(status ->
-					submissionRepository.findById(submissionId).orElseThrow().fail());
+			transactionTemplate.executeWithoutResult(status -> {
+				Submission failed = submissionRepository.findById(submissionId).orElseThrow();
+				if (failed.getStatus() == JudgeStatus.JUDGING) {
+					failed.fail();
+				}
+			});
 			return;
 		}
 

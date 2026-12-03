@@ -10,7 +10,7 @@ package com.codingtest.judge;
  *   <li>FAILED: 우리 시스템 문제(Docker 가 응답하지 않음 등)로 채점 자체를 못 함. 판정이 없다</li>
  * </ul>
  *
- * 서버가 채점 도중 꺼지면 DB 에 PENDING·JUDGING 이 남는다. 서버가 다시 켜질 때 이 둘을 찾아 다시 채점한다 (JudgeRecovery).
+ * 서버가 채점 도중 꺼지면 DB 에 PENDING·JUDGING 이 남는다. JudgeRecovery 가 이 둘을 찾아 다시 채점한다.
  */
 public enum JudgeStatus {
 	PENDING, JUDGING, DONE, FAILED
