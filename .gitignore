@@ -3,3 +3,5 @@
 *.iml
 .DS_Store
 .env
+# 블루그린 배포 상태와 프론트 빌드 결과 (deploy/deploy.sh 가 서버에서 만든다)
+.deploy/

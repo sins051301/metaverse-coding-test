@@ -82,6 +82,7 @@ switch_to() {
 	point_caddy_to "$color"
 	if ! compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile; then
 		[ -n "$previous" ] && point_caddy_to "$previous"
+		compose stop "backend-$color" || true
 		echo "caddy reload 실패. 트래픽은 ${previous:-없음} 에 그대로 있습니다" >&2
 		exit 1
 	fi
