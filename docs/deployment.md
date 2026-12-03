@@ -1,6 +1,6 @@
 # 배포 설계
 
-> 작성: 2026-11-17. 배포 파일: `compose.prod.yaml`, `backend/Dockerfile`, `frontend/Dockerfile`, `deploy/Caddyfile`, `deploy/.env.example`
+> 작성: 2026-11-17. 배포 파일: `compose.prod.yaml`, `backend/Dockerfile`, `frontend/Dockerfile`, `deploy/caddy/`, `deploy/deploy.sh`, `deploy/.env.example`. 2026-12-03 블루그린 배포로 바꿈 (3-6)
 
 ## 1. 한눈에 보기
 
@@ -12,14 +12,15 @@
                 │ /oauth2/*       │ (SPA: 없는 경로는 index.html)│
                 │ /login/oauth2/* │                            │
                 ▼                 ▼                            │
-          [backend :8080]    /srv 정적 파일 (Vite 빌드 결과)     │
+   [backend-blue|green :8080]  /srv/frontend/<색> 정적 파일     │
+     (서비스 중인 색 하나만 켜짐)  (Vite 빌드 결과)             │
            │        │                                          │
            │        └── /var/run/docker.sock ──> 호스트 Docker ──> 채점 컨테이너 (judge-java / judge-javascript)
            ▼
        [mysql :3306]  (외부에 포트를 열지 않음)
 ```
 
-- 컨테이너 5개: `caddy`(프론트 정적 파일 + 리버스 프록시 + HTTPS), `backend`(Spring Boot), `mysql`, 모니터링용 `prometheus`(지표를 모아 Grafana Cloud 로 보냄, 3-5)
+- 컨테이너: `caddy`(프론트 정적 파일 + 리버스 프록시 + HTTPS), `backend-blue`·`backend-green`(Spring Boot, 배포 때만 잠깐 둘 다 켜짐, 3-6), `mysql`, 모니터링용 `prometheus`(지표를 모아 Grafana Cloud 로 보냄, 3-5)
 - 외부에 열린 포트는 Caddy 의 80·443 뿐이다. backend 8080, mysql 3306 은 compose 내부 네트워크에서만 보인다.
 - 채점 컨테이너는 backend 가 호스트 Docker 에 요청해 **형제 컨테이너**로 띄운다.
 
@@ -68,7 +69,7 @@ Vercel 은 프론트 배포에 흔히 쓰고 무료지만, 이 프로젝트에�
 ### 2-3. 왜 Caddy 인가 (nginx 대신)
 
 - **HTTPS 자동**: 도메인만 적으면 Let's Encrypt 인증서 발급·갱신, 80→443 리디렉션을 알아서 한다. nginx 는 certbot 설치·갱신 cron·설정 리로드를 따로 챙겨야 한다.
-- 설정이 짧다 (`deploy/Caddyfile` 약 20줄). WebSocket 프록시도 별도 설정 없이 된다.
+- 설정이 짧다 (`deploy/caddy/` 두 파일 합쳐 약 40줄). WebSocket 프록시도 별도 설정 없이 된다.
 - 프론트 빌드 결과를 Caddy 이미지 안에 넣어(`frontend/Dockerfile`) 프론트 전용 서버(nginx, `vite preview`)를 하나 덜 띄운다.
 
 ### 2-4. 채점: 호스트 Docker 소켓을 backend 에 연결
@@ -142,11 +143,13 @@ Vercel 은 프론트 배포에 흔히 쓰고 무료지만, 이 프로젝트에�
 
 ```bash
 cp deploy/.env.example .env   # 값 채우기 (SITE_ADDRESS, PUBLIC_URL, 비밀번호, Google, JWT)
-docker compose -f compose.prod.yaml --env-file .env up -d --build
-docker compose -f compose.prod.yaml logs -f backend
+deploy/deploy.sh
+docker compose -f compose.prod.yaml --env-file .env --env-file .deploy/state.env logs -f backend-blue   # 서비스 중인 색은 .deploy/state.env 의 ACTIVE_COLOR
 ```
 
-- 업데이트는 자동이다. master 에 push 되고 CI 테스트 3개(`backend-test`, `judge-test`, `production-smoke`)가 통과하면 `deploy` job 이 서버에 SSH 로 접속한다. 서버는 `git pull --ff-only` 후 `deploy/deploy.sh`(채점 이미지 빌드 → `compose up -d --build`)를 돌리고, job 은 `https://pixelmogako.store/api/problems` 가 200 을 줄 때까지 최대 3분 기다린다. 새 Flyway 마이그레이션(새 문제 등)은 backend 시작 때 자동 적용된다.
+`compose.prod.yaml` 을 `docker compose up` 으로 직접 띄우지 않는다. 어느 색이 어떤 이미지인지는 `deploy.sh` 가 `.deploy/state.env` 에 적어 넘기기 때문이다.
+
+- 업데이트는 자동이다. master 에 push 되고 CI 테스트 3개(`backend-test`, `judge-test`, `production-smoke`)가 통과하면 `deploy` job 이 서버에 SSH 로 접속한다. 서버는 `git pull --ff-only` 후 `deploy/deploy.sh`(블루그린 배포, 3-6)를 돌리고, job 은 `https://pixelmogako.store/api/problems` 가 200 을 줄 때까지 최대 3분 기다린다. 새 Flyway 마이그레이션(새 문제 등)은 backend 시작 때 자동 적용된다.
 - `--ff-only` 라서 서버에서 파일을 직접 고쳐 두면 배포가 실패한다. 서버와 git 이 어긋난 상태를 덮어쓰지 않고 드러내려는 것이다. 서버에서 고치지 말고 커밋으로 바꾼다.
 - 배포 키는 서버 `~/.ssh/authorized_keys` 에서 배포 명령만 실행하게 묶여 있다. 키가 새어도 셸은 열리지 않는다.
   ```
@@ -162,8 +165,11 @@ docker compose -f compose.prod.yaml logs -f backend
 같은 compose 를 다른 프로젝트 이름으로 띄워 확인한다. 로컬은 HTTP 라 `SITE_ADDRESS=:80`, `PUBLIC_URL=http://localhost`, `COOKIE_SECURE=false`.
 
 ```bash
-docker compose -p prodcheck -f compose.prod.yaml --env-file <점검용 env> up -d --build
+COMPOSE_PROJECT_NAME=prodcheck ENV_FILE=<점검용 env> deploy/deploy.sh
 ```
+
+- 프로젝트 이름을 꼭 따로 준다. 이 저장소 폴더 이름(`coding-test`)이 로컬 개발용 `compose.yaml` 의 프로젝트 이름과 같아서, 그대로 두면 개발용 MySQL 컨테이너를 같은 것으로 보고 건드린다.
+- Windows Git Bash 에서는 `MSYS_NO_PATHCONV=1` 을 붙이고 `ENV_FILE` 을 Windows 경로로 준다. 붙이지 않으면 `caddy reload --config /etc/caddy/Caddyfile` 의 경로가 `C:/Program Files/Git/etc/...` 로 바뀐다.
 
 띄운 뒤 `deploy/smoke-test.mjs` 로 제출 채점과 주요 경로를 확인한다. CI(`.github/workflows/ci.yml` 의 `production-smoke`)도 push 마다 같은 점검을 리눅스에서 한다. 채점 테스트(`judgeTest`)만으로는 2-4 의 권한 문제를 못 잡을 수 있어서다: CI 러너 유저의 uid 가 채점 컨테이너의 `sandbox` 와 같은 1001 이면 `700` 폴더도 "주인"으로 읽혀 버린다. 운영 구성에서는 backend 가 컨테이너 안 root 로 돌아 실제 서버와 같은 조건이 된다.
 
@@ -182,7 +188,7 @@ docker compose -p prodcheck -f compose.prod.yaml --env-file <점검용 env> up -
 ```
 backend ── /actuator/prometheus ◀── 5초마다 가져감 ── [prometheus :9090] ── remote_write (걸러 낸 약 420개 시계열) ──▶ Grafana Cloud (대시보드·알림)
                                                                                                    ▲
-https://pixelmogako.store/api/problems ◀── 5분마다 요청 (서울·도쿄) ── Grafana Cloud Synthetic ────┘
+https://pixelmogako.store/…  ◀── 바깥에서 사용자처럼 요청 (아래 확인 3개) ── Grafana Cloud Synthetic ─┘
 ```
 
 - **backend**: Micrometer 가 지표를 만들고 Actuator 가 `/actuator/prometheus` 로 내놓는다. Caddy 가 `/actuator` 를 넘기지 않으므로 같은 compose 네트워크의 Prometheus 만 가져갈 수 있다.
@@ -191,15 +197,36 @@ https://pixelmogako.store/api/problems ◀── 5분마다 요청 (서울·도�
 - **대시보드**: `monitoring/grafana/dashboards/judge.json` 이 원본이다. 데이터 소스는 대시보드 위쪽의 "데이터 소스" 변수로 고르므로 로컬 Grafana 와 Cloud 에서 같은 파일을 쓴다. 패널마다 제목 옆 ⓘ 에 "무엇 / 정상 / 이상 신호 / 출처" 설명이 있다.
 - **외부 노출 없음**: 9090 은 서버의 `127.0.0.1` 에만 연다. Grafana Cloud 로는 서버가 바깥으로 보내기만 하므로 Security List·iptables 에 열 필요가 없다.
 
+**바깥 확인 (Synthetic Monitoring, 2026-12-03)**
+
+"사용자가 못 쓰면 장애"라는 기준으로, 서버 안 지표(`up`)가 아니라 바깥에서 사용자처럼 요청해 본다(블랙박스 모니터링). 요청이 지나는 길이 다른 확인을 셋 두어 어디가 고장인지 가른다.
+
+| 확인 (job) | 무엇을 | 주기 · 지역 | 월 실행 수 |
+|---|---|---|---|
+| `backend-api` | `GET /api/problems` 가 2xx | 5분 · 서울·도쿄 | 17,856 |
+| `frontend-site` | `GET /` 가 2xx 이고 본문에 `/assets/index-`(빌드된 JS 링크)가 있음 | 5분 · 서울·도쿄 | 17,856 |
+| `frontend-browser` | 실제 크롬으로 `/problems` 를 열어 1번 문제 링크(`a[href="/problems/1"]`)가 20초 안에 보임 (k6 browser 스크립트) | 10분 · 서울 | 4,464 |
+
+- 무료 한도: API 확인 월 10만 회(지금 35,712), 브라우저 확인 월 1만 회(지금 4,464). 실행 수 = 주기당 1회 × 지역 수 (5분·2지역 = 한 달 31일 기준 17,856회).
+- 확인 이름이 지표의 `job` 라벨이 된다. 이름을 바꾸면 그 이름을 쓰는 알림 식도 같이 고쳐야 한다(안 고치면 데이터 없음 → 알림이 조용히 안 울림).
+- `frontend-browser` 는 화면을 실제로 여는 것이라 라운지에 잠깐 게스트 고양이가 들어왔다 나간다.
+
+| `backend-api` | `frontend-site` | `frontend-browser` | 고장 난 곳 |
+|---|---|---|---|
+| 성공 | 성공 | 성공 | 정상 |
+| 실패 | 실패 | 실패 | 입구: 서버 전체, DNS, 인증서, Caddy |
+| 실패 | 성공 | 실패 | 백엔드 (502 면 컨테이너 죽음, 500 이면 DB 등 내부 오류) |
+| 성공 | 실패 | 실패 | 프론트 파일 (배포 때 폴더가 비었거나 잘못 들어감) |
+| 성공 | 성공 | 실패 | 프론트 JS 실행 오류(흰 화면) 또는 화면이 API 를 못 그림 |
+
 **알림 (Grafana Cloud → Alerts & IRM, 폴더 `coding-test`)**
 
 | 알림 | 조건 | 잡는 상황 |
 |---|---|---|
-| 백엔드 다운 또는 지표 끊김 | `up{job="backend"}` < 1 이거나 데이터 없음이 2분 이어짐 | 백엔드가 계속 죽음(재시작 반복), 서버 전체·Prometheus·네트워크 다운 |
-| 사이트 접속 실패 (서울·도쿄 바깥 확인) | Synthetic 체크 `coding-test-site` 가 두 곳 모두 최근 11분 동안 한 번도 성공 못 함 | 사용자가 실제로 못 쓰는 경우 (Caddy·HTTPS·도메인·DB 포함) |
+| 사이트 확인 실패 (바깥 확인, 확인별) | `max by (job) (max_over_time(probe_success{job=~"backend-api\|frontend-site"}[11m])) or max by (job) (max_over_time(probe_success{job="frontend-browser"}[21m]))` < 1 | 확인(job)마다 따로 울리고 메일 제목에 job 이 나온다. HTTP 는 최근 11분(지역마다 2~3번) 동안 두 지역 모두 성공 0회, 브라우저는 최근 21분(2번) 성공 0회. 한 번 튀는 실패로는 울리지 않는다 |
 
 - 받는 곳은 contact point `coding-test-email` 이다. Cloud 는 조직 멤버의 주소로만 보낼 수 있다(다른 주소는 조직에 초대한 뒤 추가).
-- 2분·두 번 연속은 배포 재시작(약 30초)이나 일시적인 네트워크 문제로 알림이 가지 않게 하려는 값이다. 백엔드는 `restart: unless-stopped` 라 한 번 죽는 정도는 스스로 살아난다.
+- 예전의 "백엔드 다운 또는 지표 끊김"(`up{job="backend"} < 1`)은 지웠다. 사용자 영향이 있는 경우는 바깥 확인이 다 잡고, 그것만 잡던 "Prometheus·Grafana Cloud 전송이 끊김"은 서비스 장애가 아니다. 또 블루그린(3-6)에서는 쉬는 색이 늘 `up=0` 이라 그대로 두면 계속 울린다.
 
 **처음 한 번**
 
@@ -216,6 +243,79 @@ ssh -N -L 9090:127.0.0.1:9090 ubuntu@<서버 IP>
 ```
 
 로컬 개발(`compose.yaml`)은 Prometheus·Grafana 를 둘 다 띄운다. `docker compose up -d` 후 백엔드를 `bootRun` 으로 띄우면 `http://localhost:3001` (admin / admin) 에서 같은 대시보드가 보인다.
+
+### 3-6. 블루그린 배포 (무중단)
+
+> 2026-12-03. 그 전에는 `compose up -d --build` 로 backend 컨테이너를 바꿔 끼워 배포마다 수십 초 502 가 났고, 프론트가 Caddy 이미지에 들어 있어 Caddy 까지 재시작됐다.
+
+**구조**
+
+```
+Caddy (공식 이미지, 배포 때 재시작하지 않음)
+ ├─ import /etc/caddy-active/active.caddy  ← "import /etc/caddy/site.caddy green" 한 줄 (.deploy/caddy/active.caddy)
+ │    site.caddy: /api /ws /oauth2 → backend-{색}:8080, 그 밖 → /srv/frontend/{색}
+ ├─ backend-blue  (coding-test/backend:<커밋>)   ┐ 서비스 중인 색만 켜져 있다.
+ └─ backend-green (coding-test/backend:<커밋>)   ┘ 내려간 색도 컨테이너·이미지·프론트 폴더가 남아 롤백에 쓴다
+```
+
+- **백엔드**: 실행 중인 프로그램(WAS)이라 컨테이너 두 벌을 번갈아 띄운다.
+- **프론트**: 빌드하면 정적 파일뿐이라 컨테이너가 필요 없다. 색마다 폴더(`.deploy/frontend/blue`, `green`)를 두고 Caddy 가 보는 폴더만 바꾼다. 프론트와 백엔드가 같은 `active.caddy` 한 줄로 **같은 reload 에서 함께** 바뀌어, 새 화면이 옛 API 를 부르는 틈이 없다.
+- **Caddy**: 입구라 재시작하면 모두 끊긴다. 그래서 배포마다 바꾸는 것(프론트 파일, 가리키는 색)을 Caddy 이미지 밖으로 뺐다. Caddy 자체(버전 업그레이드)를 바꿀 때만 몇 초 끊긴다.
+- 설정은 폴더째 연결한다(`deploy/caddy` → `/etc/caddy`, `.deploy/caddy` → `/etc/caddy-active`). 파일 하나만 연결하면, 파일을 새로 써서 바꿀 때(git pull, `mv`) 컨테이너는 옛 파일을 계속 본다.
+
+**`deploy/deploy.sh` 순서** (blue 가 서비스 중일 때)
+
+1. 채점 이미지, `coding-test/backend:<커밋>` 이미지를 빌드한다.
+2. 프론트를 일회용 컨테이너로 빌드해 `.deploy/frontend/green` 에 넣는다. blue 가 만든 `assets` 파일도 복사해 둔다: 전환 전에 열어 둔 탭이 옛 JS 조각을 나중에 요청해도 404 가 나지 않게. 파일 이름에 내용 해시가 붙어 겹치지 않고, 한 세대 것만 옮겨서(`.own-assets`) 쌓이지 않는다.
+3. `backend-green` 을 새 이미지로 띄우고 헬스 체크(`/actuator/health`, compose `healthcheck` + `up --wait`)가 통과할 때까지 최대 4분 기다린다. 새 Flyway 마이그레이션은 여기서 적용된다. **실패하면 green 을 내리고 멈춘다. blue 는 그대로 서비스 중**이다.
+4. `active.caddy` 를 green 으로 바꾸고 `caddy reload`. 진행 중인 HTTP 요청은 끝까지 가고, 새 요청부터 green 으로 간다.
+5. `backend-blue` 를 멈춘다. 종료 신호를 받은 backend 는 새 HTTP 요청을 받지 않고(`server.shutdown=graceful`), 맡은 채점(대기 중 포함)을 끝낸 뒤 내려간다(`judge.shutdown-timeout` 150초, compose `stop_grace_period` 3분).
+6. 두 색이 쓰는 것 말고 남은 backend 이미지를 지운다.
+
+상태는 `.deploy/state.env`(`ACTIVE_COLOR`, 색별 이미지)에 남는다. `.deploy/` 는 git 제외다.
+
+**롤백**: 서버에서 `deploy/deploy.sh rollback`. 멈춰 있던 직전 색을 다시 켜고(이미지·프론트 폴더가 그대로 있다) 헬스 체크 → 전환 → 지금 색을 내린다. 직전 한 버전까지만 되돌릴 수 있다.
+
+**두 버전이 함께 도는 동안 지켜야 할 것**
+
+| 무엇 | 왜 | 어떻게 |
+|---|---|---|
+| 채점이 두 번 돌지 않게 | 전에는 서버가 켜질 때 DB 의 `PENDING`·`JUDGING` 을 전부 다시 채점했다(`JudgeRecovery`). green 이 켜질 때 blue 가 채점 중인 건까지 다시 채점하게 된다 | 작업자는 `UPDATE ... SET status='JUDGING' WHERE id=? AND status='PENDING'` 이 1행일 때만 채점한다(선점). `JUDGING` 은 맡은 지 `judge.stale-after`(5분) 지난 것만 버려진 것으로 보고 되돌린다(`judging_started_at`, V7). 결과 저장·실패 표시도 아직 `JUDGING` 일 때만 한다 |
+| 이전 서버가 맡은 채점 | 내릴 때 채점 중이던 건이 버려지면 5분 뒤에야 이어 받는다 | 종료 시 채점 실행기를 닫고 진행 중인 작업이 끝나길 기다린다(`judgeExecutorDrain`). 그래도 남은 건은 `JudgeRecovery` 가 1분마다 이어 받는다 |
+| DB 마이그레이션 | green 이 스키마를 바꾸는 동안 blue 는 옛 코드로 같은 DB 를 쓴다 | 칼럼 삭제·이름 변경은 한 번에 하지 않는다. "추가(이번 배포) → 옛 칼럼 안 쓰게 바꾸기 → 삭제(다음 배포)"로 나눈다. V7 도 NULL 을 허용하는 칼럼 추가라 옛 서버가 그대로 돈다 |
+| 이미 열린 브라우저 탭 | 새로고침 전까지 옛 JS 로 새 backend 와 통신한다 | API·STOMP 메시지 형식을 바꿀 때는 한동안 두 형식을 함께 받거나 보낸다. 이 문제는 배포 방식과 상관없이 남는다 |
+| 라운지 | 접속자·책상·최근 채팅이 서버 메모리에 있다 | reload 때 WebSocket 이 끊기고 클라이언트가 다시 연결해 green 에 `join` 한다(위치·책상은 클라이언트가 다시 보냄). 최근 채팅, 진행 중인 관전·페어는 사라진다. 없애려면 상태를 Redis 로 옮겨야 한다(4-2) |
+| 자원 | 전환하는 동안 JVM 두 개, 채점 동시 수 4+4 | 겹치는 시간이 짧다(아래 측정). 그동안 채점이 조금 느려질 수 있다 |
+| 모니터링 | Prometheus 가 두 색을 다 수집해 쉬는 색은 `up=0` | 장애 알림은 바깥 확인(3-5)으로만 해서 `up` 에 알림을 걸지 않는다. 대시보드에서 쉬는 색 그래프는 비어 보인다 |
+| 로그인 도중 전환 | OAuth 로그인 요청 상태가 blue 의 세션에 있다 | 그 사이에 돌아오면 로그인이 한 번 실패한다. 다시 누르면 된다 |
+
+**처음 한 번 (블루그린 이전 구성에서 넘어올 때)**
+
+`.deploy/state.env` 가 없으면 처음으로 보고: blue 를 띄움 → 헬스 체크 → Caddy 를 새 구성(공식 이미지, 색 폴더)으로 다시 만들고 이전 구성의 `backend` 컨테이너를 지운다(`--remove-orphans`). **이때만 몇 초 끊긴다.** 이전 `backend` 는 종료 대기 기능이 없는 옛 코드라, 그 순간 채점 중이던 건은 5분(`stale-after`) 뒤 이어 받아진다.
+
+**측정 (2026-12-03, 로컬 Docker Desktop, 같은 커밋으로 전환)**
+
+요청을 계속 보내면서(GET `/api/problems`·`/`·`/problems/3` 50ms 간격 + 제출 채점을 끝나는 대로 다시 제출) 배포했다.
+
+| 상황 | 걸린 시간 | GET 성공 / 실패 | 채점 (전부 AC 인가) |
+|---|---|---|---|
+| blue → green 배포 | 61초 | 1,536 / 0 | 53건, 실패 0, 가장 오래 걸린 것 3.3초 |
+| green → blue 롤백 | 29초 | 786 / 0 | 29건, 실패 0 |
+| 이전 구성 → blue (처음 한 번) | 76초 | 1,875 / 42 (약 5초 동안 502·연결 끊김) | 39건 전부 AC. 그 순간 채점 중이던 1건이 약 6분 뒤 완료 |
+
+CI(`production-smoke`)도 같은 점검을 한다: 배포 스크립트로 띄운 뒤, 요청과 채점을 계속 보내면서 blue → green 배포와 green → blue 롤백을 하고 실패가 하나라도 있으면 실패한다.
+
+**알려진 한계: 서버가 채점 도중 죽으면 최대 약 6분 기다린다 (개선안: 하트비트, 아직 안 함)**
+
+- 평소 배포에서는 이전 서버가 맡은 채점을 끝내고 내려가서 기다리는 일이 없다(위 측정, 가장 오래 걸린 채점 3.3초).
+- 기다리는 경우: 서버가 채점 도중 갑자기 죽을 때(OOM, 강제 종료, 서버 재부팅), 블루그린 이전 구성에서 처음 넘어올 때(한 번).
+- 이유: 다른 서버는 `JUDGING` 이 "채점하던 서버가 죽은 것"인지 "아직 오래 채점 중인 것"인지 **맡은 시각(`judging_started_at`)으로만** 가른다. 채점 1건은 정상으로도 2분 넘게 걸릴 수 있어(Docker 응답 제한 2분) 기준(`judge.stale-after`)을 5분보다 짧게 잡으면 살아 있는 채점을 한 번 더 돌린다. 기준 5분 + 확인 주기 1분이라 최대 약 6분.
+- 개선안 — 하트비트(살아 있다는 신호):
+  1. 채점 중인 작업자가 5초마다 `judging_heartbeat_at` 을 지금 시각으로 고친다 (동시 채점 최대 4건이라 5초에 UPDATE 4번 정도).
+  2. 복구는 10초마다 돌고, 하트비트가 20초 넘게 끊긴 `JUDGING` 만 되돌린다. 오래 걸리는 채점도 하트비트가 오면 살아 있는 것이라 기준을 짧게 잡아도 두 번 돌지 않는다.
+  3. 흐름: A 서버 채점 중 죽음 → 하트비트 끊김 → 20초 뒤 B 서버 복구가 발견 → `PENDING` 으로 되돌려 B 가 채점 → **약 30초 안에 결과** (지금 최대 6분).
+  4. 하트비트가 없는 행(V7 이전 서버가 맡은 것)은 지금처럼 맡은/접수 시각 5분 기준으로 둔다.
+- 처음 넘어올 때의 6분은 옛 코드가 하트비트를 보내지 않아 위 방법으로 줄지 않는다. 처음 배포에서 이전 구성의 `backend` 를 지우기 전에, 그 서버가 맡은 `JUDGING`(`judging_started_at IS NULL`)이 없어질 때까지 최대 2분 기다리면 막을 수 있다 (트래픽은 이미 blue 로 넘어가 있어 사용자는 기다리지 않는다).
 
 ## 4. 나중에 확장하는 방법
 
@@ -248,4 +348,4 @@ ssh -N -L 9090:127.0.0.1:9090 ubuntu@<서버 IP>
 ### 4-5. 배포 자동화
 
 - 지금은 GitHub Actions 가 서버에 SSH 로 접속해 서버에서 빌드한다 (3-3). 손으로 하던 절차를 그대로 옮긴 것이라 단순하고, 서버(4 OCPU/24GB)에 빌드 여유가 있다.
-- 배포가 느려 불편해지면 Actions 의 arm64 러너(공개 레포 무료)에서 이미지를 빌드해 GHCR 에 올리고, 서버는 `docker compose pull` + `up -d` 만 하게 바꾼다. 서버에서 Gradle 빌드를 하지 않아 배포가 빨라지고, 이미지 태그로 이전 버전 롤백이 쉬워진다.
+- 배포가 느려 불편해지면 Actions 의 arm64 러너(공개 레포 무료)에서 이미지를 빌드해 GHCR 에 올리고, 서버는 `docker pull` 만 하게 바꾼다. 서버에서 Gradle 빌드를 하지 않아 배포가 빨라진다. 이미지 태그로 롤백하는 것은 블루그린(3-6)에서 이미 한다.
