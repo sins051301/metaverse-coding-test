@@ -36,8 +36,8 @@ x-backend: &backend
     retries: 3
     start_period: 3m
     start_interval: 2s
-  # 이전 색을 내릴 때 맡은 채점을 끝낼 시간을 준다 (judge.shutdown-timeout 150초 + HTTP 정리 20초). 지나면 강제 종료
-  stop_grace_period: 3m
+  # 이전 색을 내릴 때 진행 중인 HTTP 요청을 끝낼 시간을 준다 (spring.lifecycle.timeout-per-shutdown-phase 20초). 지나면 강제 종료
+  stop_grace_period: 30s
 
 services:
   mysql:

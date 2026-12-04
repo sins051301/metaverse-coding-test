@@ -90,7 +90,7 @@ switch_to() {
 	save_state
 }
 
-# 이전 색을 내린다. 종료 신호를 받은 backend 는 맡은 채점을 끝내고(judge.shutdown-timeout) 내려간다.
+# 이전 색을 내린다. 종료 신호를 받은 backend 는 진행 중인 HTTP 요청을 끝내고(server.shutdown=graceful) 내려간다.
 # 컨테이너는 지우지 않고 멈추기만 해서 rollback 때 다시 켠다
 stop_color() {
 	compose stop "backend-$1"

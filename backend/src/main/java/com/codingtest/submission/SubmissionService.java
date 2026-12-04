@@ -78,11 +78,9 @@ public class SubmissionService {
 		return SubmissionHistoryResponse.of(submissionRepository.findSummaries(userId, problemId, PageRequest.of(page, size)), totalCount);
 	}
 
-	// 복구(JudgeRecovery)용. 맡은 지 judgingStartedBefore 보다 오래된 JUDGING 을 PENDING 으로 되돌린 뒤, createdBefore 전에 접수된 PENDING 을 찾는다
-	@Transactional
-	public List<Long> takeOverUnfinished(Instant judgingStartedBefore, Instant createdBefore) {
-		submissionRepository.releaseJudgingStartedBefore(judgingStartedBefore);
-		return submissionRepository.findPendingIdsCreatedBefore(createdBefore);
+	@Transactional(readOnly = true)
+	public List<Long> findUnfinishedIds() {
+		return submissionRepository.findIdsByStatusIn(List.of(JudgeStatus.PENDING, JudgeStatus.JUDGING));
 	}
 
 }
