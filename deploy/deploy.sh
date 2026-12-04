@@ -37,9 +37,18 @@ set_image() {
 	if [ "$1" = blue ]; then BACKEND_BLUE_IMAGE=$2; else BACKEND_GREEN_IMAGE=$2; fi
 }
 
-# 프론트 빌드 결과를 .deploy/frontend/<색> 에 넣는다. 사용자는 아직 다른 색 폴더를 보고 있다.
-# 지금 서비스 중인 색이 만든 assets 도 같이 넣는다: 전환 전에 열어 둔 탭이 옛 JS 조각을 나중에 요청해도 404 가 나지 않게.
-# 이름에 내용 해시가 붙어 겹치지 않는다. 한 세대 것만 옮겨서(.own-assets) 쌓이지 않는다.
+# from 색이 직접 빌드한 assets 를 다른 색 폴더에 복사한다: 전환 전에 열어 둔 탭이 옛 JS 조각을 나중에 요청해도 404 가 나지 않게.
+# 이름에 내용 해시가 붙어 겹치지 않는다. 받는 쪽의 .own-assets 는 그대로 둬서 한 세대 것만 옮겨지고 쌓이지 않는다.
+# 열어 둔 탭을 위한 보조라 복사가 실패해도 배포·롤백은 계속한다
+copy_own_assets() {
+	local from=$1 to_dir=$2
+	[ -f "$FRONTEND_DIR/$from/.own-assets" ] || return 0
+	while read -r asset; do
+		cp -n "$FRONTEND_DIR/$from/assets/$asset" "$to_dir/assets/" 2> /dev/null || true
+	done < "$FRONTEND_DIR/$from/.own-assets"
+}
+
+# 프론트 빌드 결과를 .deploy/frontend/<색> 에 넣는다. 사용자는 아직 다른 색 폴더를 보고 있다
 build_frontend() {
 	local color=$1 tag=$2 container
 	docker build -q -t "coding-test/frontend-build:$tag" frontend > /dev/null
@@ -50,11 +59,7 @@ build_frontend() {
 	docker rm "$container" > /dev/null
 	docker rmi "coding-test/frontend-build:$tag" > /dev/null
 	(cd "$FRONTEND_DIR/$color.new/assets" && ls > ../.own-assets)
-	if [ -n "$ACTIVE_COLOR" ] && [ -f "$FRONTEND_DIR/$ACTIVE_COLOR/.own-assets" ]; then
-		while read -r asset; do
-			cp -n "$FRONTEND_DIR/$ACTIVE_COLOR/assets/$asset" "$FRONTEND_DIR/$color.new/assets/" 2> /dev/null || true
-		done < "$FRONTEND_DIR/$ACTIVE_COLOR/.own-assets"
-	fi
+	[ -n "$ACTIVE_COLOR" ] && copy_own_assets "$ACTIVE_COLOR" "$FRONTEND_DIR/$color.new"
 	rm -rf "$FRONTEND_DIR/$color"
 	mv "$FRONTEND_DIR/$color.new" "$FRONTEND_DIR/$color"
 }
@@ -148,6 +153,7 @@ rollback() {
 	echo "롤백: $ACTIVE_COLOR → $target"
 	local previous=$ACTIVE_COLOR
 	start_and_wait "$target"
+	copy_own_assets "$previous" "$FRONTEND_DIR/$target"
 	switch_to "$target"
 	stop_color "$previous"
 	echo "완료: $ACTIVE_COLOR 서비스 중"
