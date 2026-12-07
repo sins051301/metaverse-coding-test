@@ -1,0 +1,19 @@
+# 한 색(blue/green)의 사이트. {args[0]} 은 색 이름이다 (Caddyfile 의 import 가 넘긴다).
+
+# 백엔드가 받는 경로. /login/callback 은 프론트 화면이라 /login/oauth2/* 만 넘긴다
+@backend path /api/* /ws /ws/* /oauth2/* /login/oauth2/*
+handle @backend {
+	reverse_proxy backend-{args[0]}:8080
+}
+
+handle {
+	root * /srv/frontend/{args[0]}
+	# 파일 이름에 내용 해시가 붙은 빌드 결과는 바뀌지 않으므로 오래 캐시한다.
+	# 그 밖(index.html 등)은 매번 서버에 확인하게 해서, 전환 뒤 새로 여는 화면이 새 버전을 받게 한다
+	@hashed path /assets/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+	@unhashed not path /assets/*
+	header @unhashed Cache-Control "no-cache"
+	try_files {path} /index.html
+	file_server
+}

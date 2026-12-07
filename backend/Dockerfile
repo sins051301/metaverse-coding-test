@@ -11,6 +11,8 @@ COPY src src
 RUN ./gradlew --no-daemon bootJar -x test && cp build/libs/*-SNAPSHOT.jar app.jar
 
 FROM eclipse-temurin:25-jre
+# compose 헬스 체크(/actuator/health)용. JRE 이미지에는 curl·wget 이 없다
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /workspace/app.jar app.jar
 EXPOSE 8080

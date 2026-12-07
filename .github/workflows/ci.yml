@@ -44,11 +44,6 @@ jobs:
       JWT_SECRET: ci-jwt-secret-that-is-at-least-32-bytes-long
     steps:
       - uses: actions/checkout@v4
-      - name: 채점 이미지 빌드
-        working-directory: docker/judge
-        run: |
-          docker build -q -f java.Dockerfile -t coding-test/judge-java .
-          docker build -q -f javascript.Dockerfile -t coding-test/judge-javascript .
       - name: 점검용 .env
         run: |
           cat > ci.env <<EOF
@@ -64,8 +59,9 @@ jobs:
           GRAFANA_CLOUD_PROMETHEUS_USER=0
           GRAFANA_CLOUD_PROMETHEUS_TOKEN=ci-unused
           EOF
+      # 운영과 같은 배포 스크립트로 띄운다 (처음 배포 → blue). 채점 이미지도 이 스크립트가 빌드한다
       - name: 운영 구성 실행
-        run: docker compose -f compose.prod.yaml --env-file ci.env up -d --build
+        run: ENV_FILE=ci.env deploy/deploy.sh
       - name: backend 준비 대기
         run: |
           for attempt in $(seq 1 60); do
@@ -90,9 +86,30 @@ jobs:
             sleep 2
           done
           curl -s "$query" | grep -q '"verdict":"AC"'
+      # 요청과 채점을 계속 보내면서 blue → green 배포, green → blue 롤백을 한다. 실패한 요청·채점이 하나라도 있으면 실패
+      - name: 블루그린 무중단 점검
+        run: |
+          (while [ ! -f stop ]; do
+            for path in /api/problems / /problems/3; do
+              code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost$path")
+              [ "$code" = 200 ] || echo "$(date -u +%T) $path $code" >> failures
+            done
+            sleep 0.05
+          done) &
+          (while [ ! -f stop ]; do BASE_URL=http://localhost node deploy/smoke-test.mjs > /dev/null 2>> failures || echo "smoke 실패" >> failures; done) &
+          sleep 5
+          ENV_FILE=ci.env deploy/deploy.sh
+          grep -q '^ACTIVE_COLOR=green$' .deploy/state.env
+          sleep 5
+          ENV_FILE=ci.env deploy/deploy.sh rollback
+          grep -q '^ACTIVE_COLOR=blue$' .deploy/state.env
+          sleep 5
+          touch stop
+          wait
+          if [ -s failures ]; then cat failures; exit 1; fi
       - name: 실패 시 로그
         if: failure()
-        run: docker compose -f compose.prod.yaml --env-file ci.env logs
+        run: docker compose -f compose.prod.yaml --env-file ci.env --env-file .deploy/state.env logs
 
   deploy:
     name: 운영 배포
