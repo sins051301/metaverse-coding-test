@@ -64,6 +64,11 @@ public class Submission {
 
 	private Instant judgedAt;
 
+	// 아래 둘은 채점을 시작할 때 claim 쿼리가 채운다
+	private Instant judgingStartedAt;
+
+	private int judgeAttempts;
+
 	Submission(long userId, long problemId, Language language, String sourceCode, Instant createdAt) {
 		this.userId = userId;
 		this.problemId = problemId;
@@ -73,8 +78,9 @@ public class Submission {
 		this.createdAt = createdAt;
 	}
 
-	void startJudging() {
-		this.status = JudgeStatus.JUDGING;
+	// 그사이 다른 시도가 이 채점을 이어받았으면 false. 그때 늦게 끝난 이전 시도는 결과를 저장하면 안 된다.
+	boolean isJudgingAttempt(int attempt) {
+		return status == JudgeStatus.JUDGING && judgeAttempts == attempt;
 	}
 
 	void complete(JudgeResult result, Instant judgedAt) {
@@ -84,6 +90,11 @@ public class Submission {
 		// 컴파일에 성공해도 경고가 담길 수 있지만, 로그는 CE 일 때만 남긴다 (CHECK 제약 ck_submissions_compile_log).
 		this.compileLog = result.verdict() == Verdict.CE ? result.compileLog() : null;
 		this.judgedAt = judgedAt;
+	}
+
+	// DB 문제로 결과를 저장하지 못했을 때 처음부터 다시 채점하게 한다. 시도 번호는 다음 claim 이 올린다.
+	void returnToPending() {
+		this.status = JudgeStatus.PENDING;
 	}
 
 	void fail() {

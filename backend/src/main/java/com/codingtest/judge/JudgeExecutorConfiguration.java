@@ -3,9 +3,11 @@ package com.codingtest.judge;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.annotation.EnableAsync;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 /**
  * 채점을 맡는 "작업 스레드"를 만드는 실행기(Executor).
@@ -32,6 +34,17 @@ public class JudgeExecutorConfiguration {
 		SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor("judge-");
 		executor.setVirtualThreads(virtualThreads);
 		return executor;
+	}
+
+	// 이 시계로 도는 작업은 DB 를 읽는다. 서버가 꺼질 때 DB 연결보다 먼저 멈추게 해야 닫힌 연결을 쓰다 에러를 남기지 않는다
+	@Bean
+	@DependsOn("entityManagerFactory")
+	ThreadPoolTaskScheduler judgeRecoveryScheduler() {
+		ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+		scheduler.setPoolSize(1);
+		scheduler.setThreadNamePrefix("judge-recovery-");
+		scheduler.setAwaitTerminationSeconds(5);
+		return scheduler;
 	}
 
 }

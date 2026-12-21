@@ -1,5 +1,6 @@
 package com.codingtest.submission;
 
+import com.codingtest.judge.DatabaseFailures;
 import com.codingtest.judge.Judge;
 import com.codingtest.judge.JudgeExecutorConfiguration;
 import com.codingtest.judge.JudgeMode;
@@ -13,6 +14,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
@@ -53,11 +55,12 @@ public class SubmissionJudgeWorker {
 	private final TransactionTemplate transactionTemplate;
 	private final ApplicationEventPublisher eventPublisher;
 	private final Counter failures;
+	private final int maxAttempts;
 
 	public SubmissionJudgeWorker(SubmissionRepository submissionRepository, SubmissionTestResultRepository submissionTestResultRepository,
 			UserSolvedProblemRepository userSolvedProblemRepository, ProblemService problemService, Judge judge,
 			JudgeSlots judgeSlots, TransactionTemplate transactionTemplate, ApplicationEventPublisher eventPublisher,
-			MeterRegistry meterRegistry) {
+			MeterRegistry meterRegistry, @Value("${judge.max-attempts}") int maxAttempts) {
 		this.submissionRepository = submissionRepository;
 		this.submissionTestResultRepository = submissionTestResultRepository;
 		this.userSolvedProblemRepository = userSolvedProblemRepository;
@@ -65,6 +68,7 @@ public class SubmissionJudgeWorker {
 		this.judge = judge;
 		this.judgeSlots = judgeSlots;
 		this.transactionTemplate = transactionTemplate;
+		this.maxAttempts = maxAttempts;
 		this.eventPublisher = eventPublisher;
 		this.failures = Counter.builder("judge.failures")
 				.description("Docker 오류 등 시스템 문제로 FAILED 가 된 제출·실행 수 (오답·컴파일 에러는 포함하지 않음)")
@@ -80,19 +84,23 @@ public class SubmissionJudgeWorker {
 		} catch (InterruptedException exception) {
 			// 자리를 기다리다 서버가 꺼지는 경우. DB 에는 PENDING 으로 남아 있어 다음 시작 때 JudgeRecovery 가 다시 채점한다.
 			Thread.currentThread().interrupt();
-			log.warn("제출 {} 채점 대기 중 중단됨 (다음 서버 시작 때 다시 채점)", event.submissionId());
+			log.warn("제출 {} 채점 대기 중 중단됨 (JudgeRecovery 가 다시 채점)", event.submissionId());
 		}
 	}
 
 	private void judge(long submissionId) {
-		// 트랜잭션 1: JUDGING 으로 표시. 엔티티 값을 바꾸면 커밋할 때 JPA 가 UPDATE 를 만들어 준다 (변경 감지, dirty checking).
-		Submission submission = transactionTemplate.execute(status -> {
-			Submission found = submissionRepository.findById(submissionId).orElseThrow();
-			found.startJudging();
-			return found;
-		});
+		// 트랜잭션 1: PENDING 이면 JUDGING 으로 바꾸고 시도 번호를 받는다. 이미 다른 작업 스레드가 맡았거나 끝났으면 null.
+		Submission submission = transactionTemplate.execute(status ->
+				submissionRepository.claim(submissionId, Instant.now()) == 1
+						? submissionRepository.findById(submissionId).orElseThrow()
+						: null);
+		if (submission == null) {
+			return;
+		}
+		int attempt = submission.getJudgeAttempts();
 
 		JudgeResult result;
+		boolean saved;
 		try {
 			// 트랜잭션 밖: 문제·테스트를 읽고(각 조회가 짧은 읽기 트랜잭션) 채점한다. 여기서 수 초가 걸린다.
 			Problem problem = problemService.getProblem(submission.getProblemId());
@@ -100,8 +108,11 @@ public class SubmissionJudgeWorker {
 					submission.getLanguage(), submission.getSourceCode(), JudgeMode.SUBMIT);
 
 			// 트랜잭션 2: 결과 저장, DONE 표시, AC 면 푼 문제 기록을 한 번에. 중간에 실패하면 셋 다 취소된다.
-			transactionTemplate.executeWithoutResult(status -> {
-				Submission judged = submissionRepository.findById(submissionId).orElseThrow();
+			saved = transactionTemplate.execute(status -> {
+				Submission judged = submissionRepository.findByIdForUpdate(submissionId).orElseThrow();
+				if (!judged.isJudgingAttempt(attempt)) {
+					return false;
+				}
 				Instant now = Instant.now();
 				judged.complete(result, now);
 				submissionTestResultRepository.saveAll(result.tests().stream()
@@ -110,13 +121,28 @@ public class SubmissionJudgeWorker {
 				if (result.verdict() == Verdict.AC) {
 					userSolvedProblemRepository.recordIfAbsent(judged.getUserId(), judged.getProblemId(), now);
 				}
+				return true;
 			});
 		} catch (RuntimeException exception) {
 			// 오답·컴파일 에러는 예외가 아니라 정상 결과(DONE)다. 여기 오는 건 Docker 가 응답하지 않는 등 시스템 문제다.
+			if (DatabaseFailures.isRetryable(exception) && attempt < maxAttempts) {
+				log.warn("제출 {} 의 {}번째 채점 중 DB 문제가 생겨 다시 채점합니다", submissionId, attempt, exception);
+				judgeAgain(submissionId, attempt);
+				return;
+			}
 			log.error("제출 {} 채점 실패", submissionId, exception);
 			failures.increment();
-			transactionTemplate.executeWithoutResult(status ->
-					submissionRepository.findById(submissionId).orElseThrow().fail());
+			// DB 가 끊긴 상태면 이 저장도 실패해 JUDGING 으로 남는다. 그때는 JudgeRecovery 가 다시 채점한다.
+			transactionTemplate.executeWithoutResult(status -> {
+				Submission failed = submissionRepository.findByIdForUpdate(submissionId).orElseThrow();
+				if (failed.isJudgingAttempt(attempt)) {
+					failed.fail();
+				}
+			});
+			return;
+		}
+		if (!saved) {
+			log.warn("제출 {} 의 {}번째 채점 결과를 버림 (그사이 다른 시도가 이어받음)", submissionId, attempt);
 			return;
 		}
 
@@ -124,6 +150,18 @@ public class SubmissionJudgeWorker {
 		if (result.verdict() == Verdict.AC) {
 			eventPublisher.publishEvent(new SubmissionAcceptedEvent(submission.getUserId(), submission.getProblemId()));
 		}
+	}
+
+	// 이벤트를 트랜잭션 안에서 남기므로 PENDING 이 커밋된 뒤에 새 작업 스레드가 채점한다.
+	// DB 가 아직 끊겨 있으면 여기서도 예외가 나 JUDGING 으로 남고, JudgeRecovery 가 나중에 다시 채점한다.
+	private void judgeAgain(long submissionId, int attempt) {
+		transactionTemplate.executeWithoutResult(status -> {
+			Submission interrupted = submissionRepository.findByIdForUpdate(submissionId).orElseThrow();
+			if (interrupted.isJudgingAttempt(attempt)) {
+				interrupted.returnToPending();
+				eventPublisher.publishEvent(new SubmissionCreatedEvent(submissionId));
+			}
+		});
 	}
 
 }

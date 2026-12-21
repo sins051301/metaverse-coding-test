@@ -1,5 +1,6 @@
 package com.codingtest.run;
 
+import com.codingtest.judge.DatabaseFailures;
 import com.codingtest.judge.Judge;
 import com.codingtest.judge.JudgeExecutorConfiguration;
 import com.codingtest.judge.JudgeMode;
@@ -11,6 +12,8 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
@@ -34,17 +37,22 @@ public class RunJudgeWorker {
 	private final Judge judge;
 	private final JudgeSlots judgeSlots;
 	private final TransactionTemplate transactionTemplate;
+	private final ApplicationEventPublisher eventPublisher;
 	private final Counter failures;
+	private final int maxAttempts;
 
 	public RunJudgeWorker(RunRepository runRepository, RunTestResultRepository runTestResultRepository,
 			ProblemService problemService, Judge judge, JudgeSlots judgeSlots, TransactionTemplate transactionTemplate,
-			MeterRegistry meterRegistry) {
+			ApplicationEventPublisher eventPublisher,
+			MeterRegistry meterRegistry, @Value("${judge.max-attempts}") int maxAttempts) {
 		this.runRepository = runRepository;
 		this.runTestResultRepository = runTestResultRepository;
 		this.problemService = problemService;
 		this.judge = judge;
 		this.judgeSlots = judgeSlots;
 		this.transactionTemplate = transactionTemplate;
+		this.eventPublisher = eventPublisher;
+		this.maxAttempts = maxAttempts;
 		this.failures = Counter.builder("judge.failures")
 				.description("Docker 오류 등 시스템 문제로 FAILED 가 된 제출·실행 수 (오답·컴파일 에러는 포함하지 않음)")
 				.tag("mode", JudgeMode.RUN.name())
@@ -58,16 +66,17 @@ public class RunJudgeWorker {
 			judgeSlots.runInSlot(() -> judge(event.runId()));
 		} catch (InterruptedException exception) {
 			Thread.currentThread().interrupt();
-			log.warn("실행 {} 채점 대기 중 중단됨 (다음 서버 시작 때 다시 채점)", event.runId());
+			log.warn("실행 {} 채점 대기 중 중단됨 (JudgeRecovery 가 다시 채점)", event.runId());
 		}
 	}
 
 	private void judge(long runId) {
-		Run run = transactionTemplate.execute(status -> {
-			Run found = runRepository.findById(runId).orElseThrow();
-			found.startJudging();
-			return found;
-		});
+		Run run = transactionTemplate.execute(status ->
+				runRepository.claim(runId, Instant.now()) == 1 ? runRepository.findById(runId).orElseThrow() : null);
+		if (run == null) {
+			return;
+		}
+		int attempt = run.getJudgeAttempts();
 
 		try {
 			Problem problem = problemService.getProblem(run.getProblemId());
@@ -75,17 +84,43 @@ public class RunJudgeWorker {
 					run.getLanguage(), run.getSourceCode(), JudgeMode.RUN);
 
 			transactionTemplate.executeWithoutResult(status -> {
-				runRepository.findById(runId).orElseThrow().complete(result, Instant.now());
+				Run judged = runRepository.findByIdForUpdate(runId).orElseThrow();
+				if (!judged.isJudgingAttempt(attempt)) {
+					log.warn("실행 {} 의 {}번째 채점 결과를 버림 (그사이 다른 시도가 이어받음)", runId, attempt);
+					return;
+				}
+				judged.complete(result, Instant.now());
 				runTestResultRepository.saveAll(result.tests().stream()
 						.map(test -> RunTestResult.of(runId, test))
 						.toList());
 			});
 		} catch (RuntimeException exception) {
+			if (DatabaseFailures.isRetryable(exception) && attempt < maxAttempts) {
+				log.warn("실행 {} 의 {}번째 채점 중 DB 문제가 생겨 다시 채점합니다", runId, attempt, exception);
+				judgeAgain(runId, attempt);
+				return;
+			}
 			log.error("실행 {} 채점 실패", runId, exception);
 			failures.increment();
-			transactionTemplate.executeWithoutResult(status ->
-					runRepository.findById(runId).orElseThrow().fail());
+			transactionTemplate.executeWithoutResult(status -> {
+				Run failed = runRepository.findByIdForUpdate(runId).orElseThrow();
+				if (failed.isJudgingAttempt(attempt)) {
+					failed.fail();
+				}
+			});
 		}
+	}
+
+	// 이벤트를 트랜잭션 안에서 남기므로 PENDING 이 커밋된 뒤에 새 작업 스레드가 채점한다.
+	// DB 가 아직 끊겨 있으면 여기서도 예외가 나 JUDGING 으로 남고, JudgeRecovery 가 나중에 다시 채점한다.
+	private void judgeAgain(long runId, int attempt) {
+		transactionTemplate.executeWithoutResult(status -> {
+			Run interrupted = runRepository.findByIdForUpdate(runId).orElseThrow();
+			if (interrupted.isJudgingAttempt(attempt)) {
+				interrupted.returnToPending();
+				eventPublisher.publishEvent(new RunCreatedEvent(runId));
+			}
+		});
 	}
 
 }

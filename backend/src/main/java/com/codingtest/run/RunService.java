@@ -2,6 +2,7 @@ package com.codingtest.run;
 
 import com.codingtest.judge.JudgeAdmission;
 import com.codingtest.judge.JudgeStatus;
+import com.codingtest.judge.JudgeTakeover;
 import com.codingtest.judge.SourceCodeRequest;
 import com.codingtest.judge.TestResultResponse;
 import com.codingtest.problem.ProblemService;
@@ -58,9 +59,15 @@ public class RunService {
 		return RunResponse.of(run, tests);
 	}
 
-	@Transactional(readOnly = true)
-	public List<Long> findUnfinishedIds() {
-		return runRepository.findIdsByStatusIn(List.of(JudgeStatus.PENDING, JudgeStatus.JUDGING));
+	/**
+	 * before 이전에 시작했는데 아직 끝나지 않은 채점을 PENDING 으로 되돌려 다시 채점할 수 있게 한다.
+	 * 이미 maxAttempts 번 시작한 것은 되돌리지 않고 FAILED 로 끝낸다.
+	 */
+	@Transactional
+	public JudgeTakeover takeOverUnfinished(Instant before, int maxAttempts) {
+		int failed = runRepository.failExhausted(before, maxAttempts);
+		int rejudged = runRepository.returnStaleToPending(before, maxAttempts);
+		return new JudgeTakeover(runRepository.findPendingIdsCreatedBefore(before), rejudged, failed);
 	}
 
 }

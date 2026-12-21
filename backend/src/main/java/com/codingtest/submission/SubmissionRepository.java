@@ -2,9 +2,12 @@ package com.codingtest.submission;
 
 import com.codingtest.judge.JudgeStatus;
 import com.codingtest.judge.Verdict;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
 import java.time.Instant;
@@ -17,9 +20,35 @@ public interface SubmissionRepository extends JpaRepository<Submission, Long> {
 	// 본인 제출만 찾는다. 남의 제출 번호로 조회하면 비어 있어서 404 가 된다.
 	Optional<Submission> findByIdAndUserId(long id, long userId);
 
-	// 서버 재시작 복구용. status 인덱스(ix_submissions_status)로 찾는다.
-	@Query("select submission.id from Submission submission where submission.status in :statuses order by submission.id")
-	List<Long> findIdsByStatusIn(Collection<JudgeStatus> statuses);
+	// 채점을 시작한다. PENDING 일 때만 바꾸므로 같은 건이 두 작업 스레드에 넘어가도 한쪽만 1 을 받는다.
+	@Modifying
+	@Query("update Submission submission set submission.status = com.codingtest.judge.JudgeStatus.JUDGING, submission.judgingStartedAt = :now, "
+			+ "submission.judgeAttempts = submission.judgeAttempts + 1 where submission.id = :id and submission.status = com.codingtest.judge.JudgeStatus.PENDING")
+	int claim(long id, Instant now);
+
+	// 결과 저장용. 행을 잠가 시도 번호를 확인한 뒤 저장할 때까지 다른 시도가 끼어들지 못하게 한다.
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select submission from Submission submission where submission.id = :id")
+	Optional<Submission> findByIdForUpdate(long id);
+
+	@Modifying
+	@Query("update Submission submission set submission.status = com.codingtest.judge.JudgeStatus.FAILED "
+			+ "where submission.status = com.codingtest.judge.JudgeStatus.JUDGING and coalesce(submission.judgingStartedAt, submission.createdAt) < :before "
+			+ "and submission.judgeAttempts >= :maxAttempts")
+	int failExhausted(Instant before, int maxAttempts);
+
+	@Modifying
+	@Query("update Submission submission set submission.status = com.codingtest.judge.JudgeStatus.PENDING "
+			+ "where submission.status = com.codingtest.judge.JudgeStatus.JUDGING and coalesce(submission.judgingStartedAt, submission.createdAt) < :before "
+			+ "and submission.judgeAttempts < :maxAttempts")
+	int returnStaleToPending(Instant before, int maxAttempts);
+
+	@Query("select submission.id from Submission submission where submission.status = com.codingtest.judge.JudgeStatus.PENDING "
+			+ "and submission.createdAt < :before order by submission.id")
+	List<Long> findPendingIdsCreatedBefore(Instant before);
+
+	@Query("select min(submission.createdAt) from Submission submission where submission.status in :statuses")
+	Optional<Instant> findOldestCreatedAt(Collection<JudgeStatus> statuses);
 
 	// 라운지 칠판의 "오늘 N명이 풀었어요". 서버가 켜진 뒤 하루에 한 번만 부르고, 그다음은 AC 알림으로 센다 (TodaySolvers)
 	@Query("select distinct submission.userId from Submission submission where submission.verdict = :verdict and submission.judgedAt >= :since")
