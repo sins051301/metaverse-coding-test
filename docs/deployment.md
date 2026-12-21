@@ -304,6 +304,23 @@ Caddy (공식 이미지, 배포 때 재시작하지 않음)
 
 CI(`production-smoke`)도 같은 점검을 한다: 배포 스크립트로 띄운 뒤, 요청과 채점을 계속 보내면서 blue → green 배포와 green → blue 롤백을 하고 실패가 하나라도 있으면 실패한다.
 
+### 3-7. AWS 구성 (Terraform, RDS)
+
+`infra/` 는 같은 구성을 AWS 에 만든다: EC2 한 대(backend·Caddy·Prometheus)와 RDS MySQL 한 대. 오라클 서버와는 별개다.
+
+- **DB 를 서버에서 분리한 이유**: `bootstrap.sh` 가 바뀌면 EC2 가 새로 만들어지고 디스크도 지워진다. DB 가 RDS 에 있으면 새 서버가 같은 DB 에 다시 연결한다.
+- **연결**: Terraform 이 RDS 주소를 서버 `.env` 의 `DATABASE_HOST` 에 적는다. 이 값이 있으면 `deploy.sh` 가 mysql 컨테이너를 띄우지 않는다. 오라클 서버와 CI 는 값이 없어 컨테이너를 그대로 쓴다.
+- **접근**: RDS 는 인터넷에 열지 않고 EC2 의 보안 그룹에서 오는 3306 만 받는다. 비밀번호는 Terraform 이 만들어 SSM 의 `DATABASE_PASSWORD` 에 넣고, Terraform 상태에는 남기지 않는다 (RDS MySQL 은 41자까지만 받아 `MYSQL_PASSWORD` 를 같이 쓰지 않는다).
+- **백업**: 자동 백업 7일. 삭제 방지는 꺼 두었고, `terraform destroy` 때 최종 스냅샷 `coding-test-final` 을 남긴다. 같은 이름의 스냅샷이 있으면 다음 destroy 가 실패하므로 먼저 지운다.
+
+`infra/terraform.tfvars` 에 `ssh_allowed_cidr = "내 IP/32"` 를 적고 실행한다. 서버는 GitHub 의 `branch`(기본 master)를 받으므로 먼저 push 한다.
+
+```
+cd infra
+terraform init
+terraform apply
+```
+
 ## 4. 나중에 확장하는 방법
 
 부하가 생기는 순서대로 적었다. 측정 없이 미리 하지 않는다.
