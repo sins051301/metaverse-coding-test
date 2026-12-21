@@ -125,7 +125,10 @@ deploy() {
 
 	set_image "$target" "coding-test/backend:$tag"
 	save_state
-	compose up -d --wait mysql
+	# DATABASE_HOST 가 있으면 DB 가 서버 밖(RDS)에 있으므로 mysql 컨테이너를 띄우지 않는다
+	if ! grep -q '^DATABASE_HOST=.' "$ENV_FILE"; then
+		compose up -d --wait mysql
+	fi
 	start_and_wait "$target"
 
 	if [ -z "$previous" ]; then
