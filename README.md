@@ -428,10 +428,10 @@ A = 이전, B = 래퍼 미리 컴파일, C = B + AOT 캐시. B는 C에서 `-XX:A
 1. `POST /api/problems/1/submissions` → `SubmissionService#submit`이 트랜잭션 안에서 `PENDING` 행을 INSERT하고 `SubmissionCreatedEvent`를 남긴다.
 2. 트랜잭션 커밋 → 요청 스레드는 바로 `202 {"id": 7, "status": "PENDING"}` 응답 (수십 ms).
 3. 커밋 직후 `SubmissionJudgeWorker#onSubmissionCreated`가 작업 스레드에서 실행된다.
-   - 트랜잭션 ①: `JUDGING`으로 표시
+   - 트랜잭션 ①: `PENDING`일 때만 `JUDGING`으로 바꾸고 시작 시각·시도 번호를 기록
    - 트랜잭션 밖: 문제·테스트를 읽고 `Judge`로 채점 (Docker, 수 초)
    - 트랜잭션 ②: 테스트 결과 저장 + `DONE`·판정·점수 + AC면 `user_solved_problems` 기록 (하나라도 실패하면 셋 다 취소)
-   - Docker 장애 같은 시스템 오류면 `FAILED`
+   - Docker 장애 같은 시스템 오류면 `FAILED`, DB 문제로 저장하지 못한 것이면 `PENDING`으로 되돌려 다시 채점
 4. 클라이언트가 `GET /api/submissions/7`을 반복 호출하다가 `DONE`이면 결과를 보여 준다.
 
 **선택과 이유**
@@ -441,6 +441,8 @@ A = 이전, B = 래퍼 미리 컴파일, C = B + AOT 캐시. B는 C에서 `-XX:A
 | 채점 시작 시점 | 커밋 **후** 이벤트 (`@TransactionalEventListener(AFTER_COMMIT)`) | 커밋 전에 넘기면 작업 스레드(다른 DB 연결)가 아직 커밋 안 된 행을 못 볼 수 있다. 저장이 롤백되면 채점도 시작되지 않는다 |
 | 트랜잭션 범위 | `TransactionTemplate`으로 짧은 트랜잭션 두 개, 채점은 그 밖 | 수 초 걸리는 채점을 트랜잭션으로 묶으면 그동안 DB 연결을 붙잡아 연결 풀이 바닥난다 |
 | 서버 재시작 | 시작 시 `PENDING`·`JUDGING`을 다시 채점 (`JudgeRecovery`) | "채점해 줘" 전달은 메모리에만 있어 서버가 꺼지면 사라진다. 결과는 끝날 때 한 트랜잭션으로만 저장되므로 처음부터 다시 채점하면 된다 |
+| 멈춘 채점 | 1분마다 확인해 시작한 지 5분이 지난 `JUDGING`을 다시 채점, 최대 3번 시작하고도 끝나지 않으면 `FAILED` (`JudgeRecovery`) | 채점 중 DB가 끊기면 결과도 `FAILED`도 저장하지 못해, 작업은 끝났는데 DB에는 `JUDGING`이 남는다. 화면은 계속 "채점 중"이고 유저별 진행 중 1건 제한 때문에 다음 제출도 409로 막힌다. 늦게 끝난 이전 시도는 시도 번호가 달라 결과를 버린다 (`StaleJudgingRecoveryTest`) |
+| DB 응답 시간 제한 | `socketTimeout` 10초, 저장 실패가 DB 문제면 `PENDING`으로 되돌려 바로 재채점 (최대 3번) | RDS Multi-AZ 장애 전환을 실험해 보니 DB는 16초 만에 돌아왔지만 채점은 측정이 끝날 때까지 2분 30초 넘게 멈췄다. 이전 DB가 연결을 끊는다는 말 없이 사라져 작업 스레드가 응답을 끝없이 기다렸고, 채점 자리를 모두 쥔 채 `finally`까지 가지 못했다. 로컬 재현(`SilentDatabaseFailoverTest`)에서 제한이 없으면 5분 넘게 멈춰 있고, 10초 제한을 두면 32초에 모두 끝난다 |
 | 결과 전달 | 조회 API 폴링 | Swagger로 확인하기 쉽다. STOMP 푸시는 맵·실시간 기능을 만들 때 같은 연결로 추가 |
 | [코드 실행]도 비동기 | 예 | 동기면 7단계 대기열이 생긴 뒤 요청이 오래 기다리다 HTTP 시간 제한에 걸릴 수 있다 |
 | 남의 제출·실행 조회 | 404 | 403이면 "그 번호의 제출이 있다"는 사실이 드러난다 |
@@ -532,7 +534,7 @@ A = 이전, B = 래퍼 미리 컴파일, C = B + AOT 캐시. B는 C에서 `-XX:A
 | 접수 제한 위치 | 저장 전, 같은 트랜잭션 (`SubmissionService#submit`, `RunService#run`) | 작업자에서 거절하면 이미 202를 준 뒤라 "접수됐는데 거절됨" 상태가 생긴다 |
 | 대기열·유저 개수 세는 곳 | DB (`PENDING`·`JUDGING` 개수, status·user 인덱스) | 메모리 카운터는 빠르지만 서버 재시작·복구 때 DB와 어긋난다. 접수는 수 초에 한 번이라 DB 조회 비용이 작다 |
 | 유저별 제한 | 끝나지 않은 건 K=2 | 빈도 제한(rate limit)은 목적(독차지 방지)에 간접적이고 알고리즘이 더 필요 |
-| 기다리다 서버 종료 | 인터럽트되면 로그만 남기고 `PENDING` 유지 | 다음 시작 때 `JudgeRecovery`가 다시 채점 |
+| 기다리다 서버 종료 | 인터럽트되면 로그만 남기고 `PENDING` 유지 | `JudgeRecovery`가 다시 채점 |
 
 #### 동시 제출 측정 (`./gradlew concurrencyTest -PjudgeConcurrency=N`, 2026-11-11, 16코어·Docker VM 7.5GB 노트북, 각 1회)
 제출 10건(Java 5, JS 5)을 동시에 보냈을 때. 모두 AC.
@@ -591,7 +593,7 @@ A = 이전, B = 래퍼 미리 컴파일, C = B + AOT 캐시. B는 C에서 `-XX:A
 
 #### 지표와 모니터링 (Prometheus + Grafana)
 - 백엔드: Micrometer 가 지표를 만들고 Actuator 가 `/actuator/prometheus` 로 내놓는다 (`/actuator/health` 와 함께 인증 없이 허용. 운영에서는 Caddy 가 `/actuator` 를 넘기지 않아 외부에서 닿지 않는다).
-- 채점 전용 지표: `judge_slots_waiting`(대기 수), `judge_slots_in_use`·`judge_slots_capacity`(채점 중·최대), `judge_slot_wait_seconds`·`judge_slot_run_seconds`(자리 대기·채점 시간 히스토그램, p95 계산용), `judge_results_total{mode, language, verdict}`, `judge_failures_total{mode}`. 라벨에는 종류가 정해진 값만 쓴다(제출 id 같은 값을 넣으면 시계열이 무한히 늘어난다).
+- 채점 전용 지표: `judge_slots_waiting`(대기 수), `judge_slots_in_use`·`judge_slots_capacity`(채점 중·최대), `judge_slot_wait_seconds`·`judge_slot_run_seconds`(자리 대기·채점 시간 히스토그램, p95 계산용), `judge_results_total{mode, language, verdict}`, `judge_failures_total{mode}`, `judge_unfinished_oldest_age_seconds`(가장 오래된 미완료 채점의 경과 시간), `judge_recoveries_total{result}`(멈춘 채점을 재채점·포기한 수). 라벨에는 종류가 정해진 값만 쓴다(제출 id 같은 값을 넣으면 시계열이 무한히 늘어난다).
 - Spring 자동 지표: JVM 힙·스레드, HikariCP 커넥션, HTTP 응답 시간(히스토그램 켬), CPU.
 - Prometheus 가 5초마다 가져가 저장하고, Grafana 대시보드 "코딩 테스트 채점"(`monitoring/grafana/dashboards/judge.json`)이 채점·API·서버 자원을 보여 준다. 패널마다 ⓘ 에 "무엇 / 정상 / 이상 신호 / 출처" 설명이 있다.
 - 로컬은 `docker compose up -d` 후 `http://localhost:3001`. 운영은 서버 Prometheus 가 대시보드에 쓰는 지표만 Grafana Cloud 로 보내고(remote_write), 대시보드와 서버 다운·사이트 접속 실패 메일 알림은 Cloud 에 있다 ([`docs/deployment.md`](docs/deployment.md) 3-5).

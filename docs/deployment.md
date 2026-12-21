@@ -224,6 +224,7 @@ https://pixelmogako.store/…  ◀── 바깥에서 사용자처럼 요청 (�
 | 알림 | 조건 | 잡는 상황 |
 |---|---|---|
 | 사이트 확인 실패 (바깥 확인, 확인별) | `max by (job) (max_over_time(probe_success{job=~"backend-api\|frontend-site"}[11m])) or max by (job) (max_over_time(probe_success{job="frontend-browser"}[21m]))` < 1 | 확인(job)마다 따로 울리고 메일 제목에 job 이 나온다. HTTP 는 최근 11분(지역마다 2~3번) 동안 두 지역 모두 성공 0회, 브라우저는 최근 21분(2번) 성공 0회. 한 번 튀는 실패로는 울리지 않는다 |
+| 채점이 5분 넘게 끝나지 않음 (**Cloud 등록 전**) | `max(judge_unfinished_oldest_age_seconds)` > 300, 데이터 없음은 정상으로 처리 | DB 장애나 배포 중에 멈춘 채점. 결과 조회는 200 으로 성공해 바깥 확인과 에러율에는 보이지 않는다. 로컬 Grafana 에는 `monitoring/grafana/provisioning/alerting/judge.yml` 로 들어 있다. Cloud 에는 이 지표를 내는 백엔드를 배포한 뒤 같은 조건으로 만든다 |
 
 - 받는 곳은 contact point `coding-test-email` 이다. Cloud 는 조직 멤버의 주소로만 보낼 수 있다(다른 주소는 조직에 초대한 뒤 추가).
 - 예전의 "백엔드 다운 또는 지표 끊김"(`up{job="backend"} < 1`)은 지웠다. 사용자 영향이 있는 경우는 바깥 확인이 다 잡고, 그것만 잡던 "Prometheus·Grafana Cloud 전송이 끊김"은 서비스 장애가 아니다. 또 블루그린(3-6)에서는 쉬는 색이 늘 `up=0` 이라 그대로 두면 계속 울린다.
@@ -280,7 +281,7 @@ Caddy (공식 이미지, 배포 때 재시작하지 않음)
 
 | 무엇 | 왜 | 어떻게 |
 |---|---|---|
-| 채점 | 서버가 켜질 때 DB 의 `PENDING`·`JUDGING` 을 전부 다시 채점한다(`JudgeRecovery`). 내릴 때는 채점이 끝나길 기다리지 않는다 | **아직 다루지 않는다.** 전환 중 채점이 두 번 돌거나 멈출 수 있는지 재현해 확인한 뒤 정한다 |
+| 채점 | 서버가 켜질 때 DB 의 `PENDING`·`JUDGING` 을 전부 다시 채점한다(`JudgeRecovery`). 내릴 때는 채점이 끝나길 기다리지 않는다 | 새 서버가 이어받은 채점은 시도 번호가 올라가, 이전 서버가 늦게 끝내도 결과를 버린다. 이전 서버가 내려가며 멈춘 채점은 1분마다 확인해 5분이 지나면 다시 채점한다. **남은 것**: 이때 유저는 결과를 5~6분 기다린다. 줄이려면 내릴 때 채점이 끝나길 기다려야 한다 |
 | DB 마이그레이션 | green 이 스키마를 바꾸는 동안 blue 는 옛 코드로 같은 DB 를 쓴다 | 칼럼 삭제·이름 변경은 한 번에 하지 않는다. "추가(이번 배포) → 옛 칼럼 안 쓰게 바꾸기 → 삭제(다음 배포)"로 나눈다. |
 | 이미 열린 브라우저 탭 | 새로고침 전까지 옛 JS 로 새 backend 와 통신한다 | API·STOMP 메시지 형식을 바꿀 때는 한동안 두 형식을 함께 받거나 보낸다. 이 문제는 배포 방식과 상관없이 남는다 |
 | 라운지 | 접속자·책상·최근 채팅이 서버 메모리에 있다 | reload 때 WebSocket 이 끊기고 클라이언트가 다시 연결해 green 에 `join` 한다(위치·책상은 클라이언트가 다시 보냄). 최근 채팅, 진행 중인 관전·페어는 사라진다. 없애려면 상태를 Redis 로 옮겨야 한다(4-2) |
@@ -312,6 +313,20 @@ CI(`production-smoke`)도 같은 점검을 한다: 배포 스크립트로 띄운
 - **연결**: Terraform 이 RDS 주소를 서버 `.env` 의 `DATABASE_HOST` 에 적는다. 이 값이 있으면 `deploy.sh` 가 mysql 컨테이너를 띄우지 않는다. 오라클 서버와 CI 는 값이 없어 컨테이너를 그대로 쓴다.
 - **접근**: RDS 는 인터넷에 열지 않고 EC2 의 보안 그룹에서 오는 3306 만 받는다. 비밀번호는 Terraform 이 만들어 SSM 의 `DATABASE_PASSWORD` 에 넣고, Terraform 상태에는 남기지 않는다 (RDS MySQL 은 41자까지만 받아 `MYSQL_PASSWORD` 를 같이 쓰지 않는다).
 - **백업**: 자동 백업 7일. 삭제 방지는 꺼 두었고, `terraform destroy` 때 최종 스냅샷 `coding-test-final` 을 남긴다. 같은 이름의 스냅샷이 있으면 다음 destroy 가 실패하므로 먼저 지운다.
+
+**데이터를 잘못 지웠을 때**
+
+```
+infra/restore-database.sh                         # 되돌릴 수 있는 시간 범위를 보여 준다
+infra/restore-database.sh "2026-12-21 15:29:59"   # 그 시각(한국 시간)으로 되돌린다
+```
+
+백업과 시점 복원은 RDS 기능을 쓰고, 스크립트는 AWS 가 해 주지 않는 나머지를 이어서 한다: backend 를 멈춤 → 그 시각의 새 DB 를 만듦 → 지금 DB 와 개수를 나란히 보여 주고 사람이 확인 → 새 DB 가 원래 이름(주소)을 이어받음 → backend 를 켜고 응답 확인 → Terraform 상태가 새 DB 를 가리키게 함.
+
+- 되돌린 시각 뒤에 들어온 데이터는 사라진다. 그래서 자동으로 실행하지 않는다.
+- 이름을 바꾸기 전에 실패하거나 그만두면 원래 DB 로 backend 를 다시 켠다.
+- 옛 DB 는 `coding-test-old-<시각>` 으로 남는다. 확인이 끝나면 스크립트가 알려 주는 명령으로 지운다 (남겨 두면 요금이 나오고 `terraform destroy` 도 보안 그룹에서 막힌다).
+- RDS 를 지우면 자동 백업도 함께 사라진다. 실제 유저를 받게 되면 삭제 방지(`deletion_protection`)를 켜고 다른 곳에 덤프도 둔다.
 
 `infra/terraform.tfvars` 에 `ssh_allowed_cidr = "내 IP/32"` 를 적고 실행한다. 서버는 GitHub 의 `branch`(기본 master)를 받으므로 먼저 push 한다.
 
