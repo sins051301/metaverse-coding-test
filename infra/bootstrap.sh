@@ -47,4 +47,5 @@ set -x
 
 chown -R ubuntu:ubuntu "$APP_DIR"
 cd "$APP_DIR"
-deploy/deploy.sh
+# 저장소 주인이 ubuntu 라서 root 로 실행하면 deploy.sh 의 git 명령이 거부된다 (dubious ownership)
+sudo -H -u ubuntu deploy/deploy.sh
