@@ -1,0 +1,35 @@
+apiVersion: 1
+
+# 로컬 Grafana 전용. 운영 알림은 Grafana Cloud 에서 따로 만든다 (docs/deployment.md 3-5)
+groups:
+  - orgId: 1
+    name: judge
+    folder: coding-test
+    interval: 10s
+    rules:
+      - uid: judge-unfinished-too-long
+        title: 채점이 5분 넘게 끝나지 않음
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: 가장 오래된 채점이 5분 넘게 끝나지 않았습니다. 그 유저는 결과를 받지 못하고 다음 제출도 할 수 없습니다.
+          __dashboardUid__: coding-test-judge
+          __panelId__: "22"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 60, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: max(judge_unfinished_oldest_age_seconds)
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [300] }

@@ -583,6 +583,183 @@
       }
     },
     {
+      "id": 22,
+      "type": "timeseries",
+      "title": "가장 오래된 채점의 경과 시간",
+      "description": "**무엇**: 끝나지 않은 제출·실행 중 가장 오래된 것이 접수된 뒤 지난 시간\n\n**정상**: 0 근처에서 채점할 때만 잠깐 오른다\n\n**이상 신호**: 빗금처럼 계속 오름. 채점이 멈춰 그 유저는 결과도 못 받고 다음 제출도 못 한다. 빨간 선(5분)을 넘으면 재채점이 시작돼야 한다. 결과 조회는 200 으로 성공하므로 에러율에는 보이지 않는다\n\n**출처**: judge_unfinished_oldest_age_seconds",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(judge_unfinished_oldest_age_seconds)",
+          "legendFormat": "경과 시간",
+          "editorMode": "code",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 300
+              }
+            ]
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "멈춘 채점 처리 (최근 1분, 건)",
+      "description": "**무엇**: 채점 중에 멈춘 제출·실행을 자동으로 처리한 수\n\n**정상**: 0. 배포나 DB 장애 뒤에 재채점이 잠깐 보일 수 있다\n\n**이상 신호**: 재채점이 계속 나오면 채점이 자꾸 멈추는 것이고, 포기(FAILED)는 3번 시작하고도 끝나지 않은 것이다\n\n**출처**: judge_recoveries_total",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 26
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "round(sum(increase(judge_recoveries_total{result=\"rejudged\"}[1m])))",
+          "legendFormat": "재채점",
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "round(sum(increase(judge_recoveries_total{result=\"failed\"}[1m])))",
+          "legendFormat": "포기 (FAILED)",
+          "editorMode": "code",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 30,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "재채점"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "포기 (FAILED)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "id": 11,
       "type": "row",
       "title": "API",
@@ -591,7 +768,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 26
+        "y": 34
       },
       "panels": []
     },
@@ -603,7 +780,7 @@
         "h": 4,
         "w": 24,
         "x": 0,
-        "y": 27
+        "y": 35
       },
       "options": {
         "mode": "markdown",
@@ -623,7 +800,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 31
+        "y": 39
       },
       "targets": [
         {
@@ -679,7 +856,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 31
+        "y": 39
       },
       "targets": [
         {
@@ -735,7 +912,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 31
+        "y": 39
       },
       "targets": [
         {
@@ -787,7 +964,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 39
+        "y": 47
       },
       "panels": []
     },
@@ -799,7 +976,7 @@
         "h": 3,
         "w": 24,
         "x": 0,
-        "y": 40
+        "y": 48
       },
       "options": {
         "mode": "markdown",
@@ -819,7 +996,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 43
+        "y": 51
       },
       "targets": [
         {
@@ -886,7 +1063,7 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 43
+        "y": 51
       },
       "targets": [
         {
@@ -942,7 +1119,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 43
+        "y": 51
       },
       "targets": [
         {
@@ -1031,7 +1208,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 43
+        "y": 51
       },
       "targets": [
         {
