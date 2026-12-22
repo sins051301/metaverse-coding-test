@@ -7,6 +7,11 @@ WORKDIR /workspace
 COPY gradlew settings.gradle.kts build.gradle.kts ./
 COPY gradle gradle
 RUN ./gradlew --no-daemon dependencies > /dev/null
+# RDS 가 진짜인지 확인할 AWS 루트 인증서(공개 파일)를 Java 가 읽는 형식으로 바꾼다. keytool 은 파일 하나에서 인증서 하나만 읽으므로 나눠 넣는다.
+# 비밀번호는 형식상 필요할 뿐이고 비밀이 아니다
+COPY certificates certificates
+RUN csplit -sz -f rds- certificates/rds-ap-northeast-2.pem '/-----BEGIN CERTIFICATE-----/' '{*}' \
+	&& for certificate in rds-*; do keytool -importcert -noprompt -storetype PKCS12 -storepass changeit -keystore rds-truststore.p12 -alias "$certificate" -file "$certificate"; done
 COPY src src
 RUN ./gradlew --no-daemon bootJar -x test && cp build/libs/*-SNAPSHOT.jar app.jar
 
@@ -14,6 +19,6 @@ FROM eclipse-temurin:25-jre
 # compose 헬스 체크(/actuator/health)용. JRE 이미지에는 curl·wget 이 없다
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY --from=build /workspace/app.jar app.jar
+COPY --from=build /workspace/app.jar /workspace/rds-truststore.p12 ./
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]

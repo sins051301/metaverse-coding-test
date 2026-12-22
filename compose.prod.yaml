@@ -11,7 +11,8 @@ x-backend: &backend
       condition: service_healthy
   environment:
     # DATABASE_HOST 가 없으면 아래 mysql 컨테이너, 있으면 그 주소(RDS)를 쓴다
-    SPRING_DATASOURCE_URL: jdbc:mysql://${DATABASE_HOST:-mysql}:3306/coding_test
+    # RDS(DATABASE_HOST)면 항상 암호화하고, AWS 인증서로 진짜 그 DB 인지 확인한 뒤에만 연결한다. 같은 서버의 mysql 컨테이너에는 AWS 인증서가 없어 붙이지 않는다
+    SPRING_DATASOURCE_URL: "jdbc:mysql://${DATABASE_HOST:-mysql}:3306/coding_test${DATABASE_HOST:+?sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreUrl=file:/app/rds-truststore.p12&trustCertificateKeyStoreType=PKCS12&trustCertificateKeyStorePassword=changeit&fallbackToSystemTrustStore=false}"
     SPRING_DATASOURCE_USERNAME: coding_test
     SPRING_DATASOURCE_PASSWORD: ${DATABASE_PASSWORD:-${MYSQL_PASSWORD}}
     GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID 를 .env 에 적으세요}
