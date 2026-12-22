@@ -29,6 +29,9 @@ dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-websocket")
 	// 지표: Micrometer 가 만든 값을 Actuator 가 /actuator/prometheus 로 내놓고, Prometheus 가 주기적으로 가져간다
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
+	// 오류 추적 (Sentry). 처리하지 못한 API 예외와 log.error 를 스택 트레이스와 함께 보낸다
+	implementation("io.sentry:sentry-spring-boot-4:8.63.0")
+	implementation("io.sentry:sentry-logback:8.63.0")
 	runtimeOnly("io.micrometer:micrometer-registry-prometheus")
 	implementation("org.flywaydb:flyway-mysql")
 	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.0")

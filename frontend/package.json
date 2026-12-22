@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
+    "@sentry/react": "11.29.0",
     "@stomp/stompjs": "7.5.0",
     "@tanstack/react-query": "^5.107.1",
     "@vanilla-extract/css": "1.21.3",
