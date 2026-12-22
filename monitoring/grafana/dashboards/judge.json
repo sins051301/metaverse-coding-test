@@ -760,6 +760,205 @@
       }
     },
     {
+      "id": 24,
+      "type": "timeseries",
+      "title": "채점 CPU 사용량 (코어 수)",
+      "description": "**무엇**: 채점 컨테이너들이 쓴 CPU 를 코어 수로 나타낸 값. 2 면 코어 2개를 꽉 채워 쓴 것이다. 컴파일(javac 등)과 테스트 실행으로 나눠 쌓는다\n\n**정상**: 서버 코어 수보다 충분히 아래\n\n**이상 신호**: 서버 코어 수에 닿으면 채점이 CPU 를 다 쓰고 있다. 동시 채점 수를 늘려도 처리량이 늘지 않고 1건이 느려진다. API·DB 몫도 같은 코어에서 나간다\n\n**주의**: 컨테이너가 끝날 때 한 번에 더하므로 오래 걸리는 채점(TLE)은 끝나는 순간에 몰려 보인다. 서버 코어 수는 백엔드가 보는 코어 수다\n\n**출처**: judge_container_cpu_seconds_total, system_cpu_count",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 34
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(judge_container_cpu_seconds_total{phase=\"compile\"}[1m]))",
+          "legendFormat": "컴파일",
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(judge_container_cpu_seconds_total{phase=\"run\"}[1m]))",
+          "legendFormat": "테스트 실행",
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(system_cpu_count)",
+          "legendFormat": "서버 코어 수",
+          "editorMode": "code",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 30,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "컴파일"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "테스트 실행"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "서버 코어 수"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "제출 1건당 CPU 시간 (초, 최근 5분)",
+      "description": "**무엇**: 제출 하나를 채점하는 데 든 CPU 시간 (컴파일 + 테스트 실행). 언어별\n\n**정상**: 문제와 언어에 따라 거의 일정하다\n\n**이상 신호**: 부하가 늘 때 같이 늘면 채점끼리 CPU 를 두고 다투는 것이다. 이 값 × 초당 제출 수가 필요한 코어 수다\n\n**출처**: judge_container_cpu_seconds_total, judge_results_total",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 34
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (language) (rate(judge_container_cpu_seconds_total{mode=\"SUBMIT\"}[5m])) / sum by (language) (rate(judge_results_total{mode=\"SUBMIT\"}[5m]))",
+          "legendFormat": "{{language}}",
+          "editorMode": "code",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 2,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "id": 11,
       "type": "row",
       "title": "API",
@@ -768,7 +967,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 34
+        "y": 42
       },
       "panels": []
     },
@@ -780,7 +979,7 @@
         "h": 4,
         "w": 24,
         "x": 0,
-        "y": 35
+        "y": 43
       },
       "options": {
         "mode": "markdown",
@@ -800,7 +999,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 39
+        "y": 47
       },
       "targets": [
         {
@@ -856,7 +1055,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 39
+        "y": 47
       },
       "targets": [
         {
@@ -912,7 +1111,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 39
+        "y": 47
       },
       "targets": [
         {
@@ -964,7 +1163,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 47
+        "y": 55
       },
       "panels": []
     },
@@ -976,7 +1175,7 @@
         "h": 3,
         "w": 24,
         "x": 0,
-        "y": 48
+        "y": 56
       },
       "options": {
         "mode": "markdown",
@@ -996,7 +1195,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 51
+        "y": 59
       },
       "targets": [
         {
@@ -1063,7 +1262,7 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 51
+        "y": 59
       },
       "targets": [
         {
@@ -1119,7 +1318,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 51
+        "y": 59
       },
       "targets": [
         {
@@ -1208,7 +1407,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 51
+        "y": 59
       },
       "targets": [
         {

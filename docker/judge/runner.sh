@@ -19,11 +19,22 @@ source /judge/language.sh
 # 원래 stdout(fd 3)은 결과 tar 전송에만 쓰고, 그 외 출력은 버린다. 유저 코드에는 fd 3을 넘기지 않는다.
 exec 3>&1 1>/dev/null
 
+# 이 컨테이너가 지금까지 쓴 CPU 시간(마이크로초). 컨테이너는 몇 초 만에 사라져 밖에서 주기적으로 재면 놓치므로 안에서 잰다
+# cgroup v2(운영 Ubuntu 24.04)는 cpu.stat 에 마이크로초로, v1(일부 Docker Desktop)은 cpuacct.usage 에 나노초로 남긴다
+cpu_usage_usec() {
+  if [ -f /sys/fs/cgroup/cpu.stat ]; then
+    awk '$1 == "usage_usec" { print $2 }' /sys/fs/cgroup/cpu.stat
+  else
+    echo $(($(cat /sys/fs/cgroup/cpuacct/cpuacct.usage) / 1000))
+  fi
+}
+
 oom_kill_count() {
   awk '$1 == "oom_kill" { print $2 }' /sys/fs/cgroup/memory.events 2>/dev/null || echo 0
 }
 
 finish() {
+  cpu_usage_usec > "$RESULT_DIR/total.cpu_usec"
   tar -C "$RESULT_DIR" -cf - . >&3
   exit 0
 }
@@ -39,6 +50,7 @@ cd "$WORK_DIR"
 timeout -s KILL "${COMPILE_TIMEOUT}s" "${SANDBOX[@]}" bash -c 'source /judge/language.sh && compile' \
   > "$RESULT_DIR/compile.full" 2>&1 3>&-
 echo "$?" > "$RESULT_DIR/compile.exit"
+cpu_usage_usec > "$RESULT_DIR/compile.cpu_usec"
 head -c "$STDERR_LIMIT_BYTES" "$RESULT_DIR/compile.full" > "$RESULT_DIR/compile.log"
 rm -f "$RESULT_DIR/compile.full"
 if [ "$(cat "$RESULT_DIR/compile.exit")" -ne 0 ]; then

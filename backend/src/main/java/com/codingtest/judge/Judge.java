@@ -7,6 +7,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -49,6 +50,7 @@ public class Judge {
 		List<String> inputs = testCases.stream().map(testCase -> testCase.getInput().toString()).toList();
 
 		SandboxResult sandboxResult = sandboxRunner.run(language, sourceCode, inputs, problem.executionLimits());
+		recordCpu(language, mode, sandboxResult);
 		if (!sandboxResult.compiled()) {
 			return new JudgeResult(Verdict.CE, sandboxResult.compileLog(), List.of());
 		}
@@ -69,6 +71,25 @@ public class Judge {
 				.findFirst()
 				.orElse(Verdict.AC);
 		return new JudgeResult(overall, sandboxResult.compileLog(), judgements);
+	}
+
+	private void recordCpu(Language language, JudgeMode mode, SandboxResult sandboxResult) {
+		cpuCounter(language, mode, "compile").increment(seconds(sandboxResult.compileCpu()));
+		cpuCounter(language, mode, "run").increment(seconds(sandboxResult.totalCpu().minus(sandboxResult.compileCpu())));
+	}
+
+	private Counter cpuCounter(Language language, JudgeMode mode, String phase) {
+		return Counter.builder("judge.container.cpu")
+				.description("채점 컨테이너가 쓴 CPU 시간. 컨테이너가 끝날 때 한 번에 더한다. phase: compile(컴파일까지) / run(테스트 실행과 나머지)")
+				.baseUnit("seconds")
+				.tag("mode", mode.name())
+				.tag("language", language.name())
+				.tag("phase", phase)
+				.register(meterRegistry);
+	}
+
+	private static double seconds(Duration duration) {
+		return duration.toNanos() / 1e9;
 	}
 
 	// JS는 힙 부족 후에도 시간 제한까지 남아 있다가 강제 종료되므로, 메모리 초과 여부를 시간 초과보다 먼저 본다.

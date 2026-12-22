@@ -72,6 +72,8 @@ class SandboxRunnerTest {
 				assertThat(testRunResult.timeSeconds()).isLessThan(3);
 				assertThat(testRunResult.memoryKb()).isPositive();
 			});
+			assertThat(result.compileCpu()).isPositive();
+			assertThat(result.totalCpu()).isGreaterThan(result.compileCpu());
 		}
 
 		@Test

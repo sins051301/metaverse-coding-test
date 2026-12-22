@@ -28,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -198,7 +199,12 @@ public class SandboxRunner {
 					wrapperOutput == null ? "" : wrapperOutput.path("userOutput").asString(),
 					files.get(testNumber + ".err")));
 		}
-		return new SandboxResult(compileExitCode, files.get("compile.log"), testResults);
+		return new SandboxResult(compileExitCode, files.get("compile.log"), testResults,
+				microseconds(files.get("compile.cpu_usec")), microseconds(files.get("total.cpu_usec")));
+	}
+
+	private static Duration microseconds(String value) {
+		return Duration.of(Long.parseLong(value.trim()), ChronoUnit.MICROS);
 	}
 
 	// 유저 코드가 래퍼보다 먼저 System.exit(0) 으로 끝내면 정상 종료여도 결과 JSON이 없거나 깨져 있을 수 있다.
